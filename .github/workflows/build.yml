@@ -10,6 +10,15 @@ jobs:
       - uses: actions/checkout@v4
       - run: make test app
       - run: codesign --verify --deep --strict .build/RHID.app
+      - if: startsWith(github.ref, 'refs/tags/v') && !github.event.deleted
+        run: bash tools/release/macos.sh "$GITHUB_REF_NAME"
+      - if: startsWith(github.ref, 'refs/tags/v') && !github.event.deleted
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-macos
+          path: dist/RHID-macOS.zip
+          if-no-files-found: error
+          overwrite: true
   firmware:
     runs-on: ubuntu-latest
     steps:
@@ -19,3 +28,51 @@ jobs:
           python-version: '3.11'
       - run: python -m pip install platformio==6.1.18
       - run: pio run -e xiao
+      - if: startsWith(github.ref, 'refs/tags/v') && !github.event.deleted
+        run: python tools/release/firmware.py
+      - if: startsWith(github.ref, 'refs/tags/v') && !github.event.deleted
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-firmware
+          path: dist/RHID-XIAO-ESP32S3.zip
+          if-no-files-found: error
+          overwrite: true
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v') && !github.event.deleted
+    needs: [mac, firmware]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: publish-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: dist
+          merge-multiple: true
+      - name: Publish GitHub Release
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          files=(RHID-macOS.zip RHID-XIAO-ESP32S3.zip)
+          sha256sum "${files[@]}" > SHA256SUMS.txt
+          files+=(SHA256SUMS.txt)
+          tag="$GITHUB_REF_NAME"
+          if existing=$(gh release view "$tag" --json isDraft,assets); then
+            if [[ $(jq -r .isDraft <<< "$existing") == false ]]; then
+              for name in "${files[@]}"; do
+                jq -e --arg name "$name" 'any(.assets[]; .name == $name and .state == "uploaded")' <<< "$existing" >/dev/null
+              done
+              exit 0
+            fi
+          else
+            gh release create "$tag" --verify-tag --draft --generate-notes --title "RHID $tag"
+          fi
+          gh release upload "$tag" "${files[@]}" --clobber
+          gh release edit "$tag" --draft=false

@@ -4,6 +4,15 @@
 
 ![RHID 设备面板，显示两台虚构的演示设备](docs/devices.png)
 
+## 下载
+
+在 [GitHub Releases](https://github.com/zhangweiii/rhid/releases) 下载同一版本的两个包：
+
+- **RHID-macOS.zip** 包含适用于 Apple 芯片和 Intel Mac 的应用，最低 macOS 13。解压后打开 RHID。当前下载包仅使用本地签名，未经 Apple 公证。
+- **RHID-XIAO-ESP32S3.zip** 包含首次刷写板子所需的固件和分区文件。关闭 RHID，解压后按包内的 `README.txt` 刷写，再打开应用配对。
+
+下载页附有 `SHA256SUMS.txt`，可在同一目录执行 `shasum -a 256 -c SHA256SUMS.txt` 核对两个压缩包。
+
 ## 准备
 
 - 一台 Mac、Xcode 命令行工具和一根支持数据传输的 USB-C 线。桌面应用的最低部署目标为 macOS 13；构建需要支持 Swift 5.9 或更新版本的工具链。
@@ -64,6 +73,8 @@ make preview          # 使用虚构设备更新 README 配图
 ```
 
 关闭桌面应用后，可用 `.build/rhid-mac --status /dev/cu.usbmodemXXXX` 直接检查板子响应。旧固件仍支持其原有的转发功能，读取远端蓝牙名称需要新的固件。
+
+维护者推送形如 `v0.1.0` 的版本标签后，GitHub Actions 会运行测试，构建 Mac 通用应用和 XIAO 固件，上传全部附件后公开 Release。下载包中的应用版本自动取自标签。
 
 | 位置 | 负责的内容 |
 | --- | --- |
