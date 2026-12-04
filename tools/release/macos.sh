@@ -20,7 +20,7 @@ xcrun swiftc -O -target "$other-apple-macosx$minimum" -module-cache-path .build/
   shared/*.swift mac/*.swift -o "$stage/other"
 xcrun lipo -create .build/rhid-mac "$stage/other" -output "$app/Contents/MacOS/RHID"
 for arch in arm64 x86_64; do
-  xcrun lipo -verify_arch "$arch" "$app/Contents/MacOS/RHID"
+  xcrun lipo "$app/Contents/MacOS/RHID" -verify_arch "$arch"
 done
 plutil -replace CFBundleShortVersionString -string "${tag#v}" "$app/Contents/Info.plist"
 plutil -replace CFBundleVersion -string "${tag#v}" "$app/Contents/Info.plist"
