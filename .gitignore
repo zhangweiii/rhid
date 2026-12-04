@@ -1,0 +1,26 @@
+# Local builds, toolchains and hardware backups
+.build/
+.pio/
+.venv/
+dist/
+backups/
+*.bin
+*.elf
+*.map
+*.app/
+*.dSYM/
+*.log
+
+# macOS and editor state
+.DS_Store
+xcuserdata/
+*.xcuserstate
+.vscode/
+
+# Local configuration and signing credentials
+.env
+.env.*
+!.env.example
+*.p12
+*.mobileprovision
+*.provisionprofile

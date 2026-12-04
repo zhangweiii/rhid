@@ -1,0 +1,61 @@
+import AppKit
+import Darwin
+import Carbon
+
+func expect(_ condition: Bool, _ message: String) {
+    if !condition { fputs("验证失败：\(message)\n", stderr); exit(1) }
+}
+
+func key(_ flags: NSEvent.ModifierFlags) -> NSEvent {
+    NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
+                     windowNumber: 0, context: nil, characters: "k", charactersIgnoringModifiers: "k",
+                     isARepeat: false, keyCode: UInt16(kVK_ANSI_K))!
+}
+let shortcut = Shortcut(event: key([.control, .command]))
+expect(shortcut == .standard && Shortcut(event: key([])) == nil, "录制实际键码与修饰键")
+let storedShortcut = try JSONEncoder().encode(shortcut)
+expect(try JSONDecoder().decode(Shortcut.self, from: storedShortcut) == .standard, "自定义快捷键可以保存和恢复")
+let prefs = UserDefaults(suiteName: "org.rhid.tests.\(UUID().uuidString)")!
+let oldShortcut = Shortcut(event: key([.control, .option, .command]))!
+prefs.set(try JSONEncoder().encode(oldShortcut), forKey: "shortcut")
+expect(Shortcut.saved(in: prefs) == .standard && Shortcut.standard.label == "⌃⌘K", "旧默认组合升级为 Ctrl Cmd K")
+prefs.set(try JSONEncoder().encode(oldShortcut), forKey: "shortcut")
+expect(Shortcut.saved(in: prefs) == oldShortcut, "升级后仍能自定义为旧组合")
+let selected = MacInputCapture.input(from: key([.control, .command]), ignoring: [.control, .command])
+guard case .key(.down(14), modifiers: 0)? = selected else { fatalError("启动快捷键的修饰键不应传给手机") }
+let modified = MacInputCapture.input(from: key([.control, .shift]))
+guard case .key(.down(14), modifiers: 3)? = modified else { fatalError("macOS 修饰键需要转换为 HID 位图") }
+
+let tokens = (1...4).map { "\($0)/\(10 + $0)/3/02:00:00:00:00:0\($0)" }.joined(separator: " ")
+expect(BridgeStatus("RHID2 13 \(tokens)")?.peers.count == 4, "解析四台并发设备")
+expect(BridgeStatus("RHID2 0 \(tokens)")?.isAtCapacity == true, "全部连接位占用时显示配对提示")
+expect(BridgeStatus("RHID2 0 4/14/3/02:00:00:00:00:04")?.isAtCapacity == false, "设备编号较大时仍按在线数量判断")
+expect(BridgeStatus("RHID2 999 \(tokens)") == nil, "拒绝过期目标")
+expect(BridgeStatus("RHID1 3 0 1")?.activeToken == 0, "兼容旧协议")
+
+var master: Int32 = -1, slave: Int32 = -1
+var path = [CChar](repeating: 0, count: 128)
+expect(openpty(&master, &slave, &path, nil, nil) == 0, "打开测试伪串口")
+defer { close(master); close(slave) }
+let port = try SerialLink(path: String(cString: path))
+func feed(_ text: String) -> [BridgeStatus] {
+    let bytes = Array(text.utf8)
+    _ = bytes.withUnsafeBytes { Darwin.write(master, $0.baseAddress!, $0.count) }
+    usleep(12000)
+    return try! port.readStatus()
+}
+let name = "测试手机"
+let hex = name.utf8.map { String(format: "%02X", $0) }.joined()
+expect(feed("RHIDN 11 \(hex.prefix(5))").isEmpty, "缓冲不完整帧")
+let result = feed("\(hex.dropFirst(5))\nRHID2 0 \(tokens)\nRHID1 0 0 0\n")
+expect(result.count == 1 && result.first?.peers.first?.remoteName == name, "识别 UTF-8 名称并忽略兼容帧")
+let reverse = feed("RHID2 0 \(tokens)\nRHIDN 12 \(hex)\n")
+expect(reverse.last?.peers[1].remoteName == name, "状态先于名称到达时也要展示名称")
+_ = feed("RHID2 0\n")
+expect(port.needsName(11), "断开后清理会话名称")
+_ = feed("RHIDN 23 -\n")
+expect(!port.needsName(23), "未公开名称时停止重复请求")
+var mouse = Mouse(buttons: 1, x: 140, y: -3, wheel: 0)
+expect(mouse.takeReport() == [1,127,253,0] && mouse.takeReport() == [1,13,0,0], "相对移动报告")
+expect(mouse.takeReport() == nil, "真实移动发送完毕后不再产生鼠标报告")
+print("通过：协议兼容、四设备状态、名称分帧、重连、快捷键和鼠标报告。")
