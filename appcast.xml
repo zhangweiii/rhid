@@ -4,16 +4,16 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <channel>
         <title>RHID</title>
         <item>
-            <title>0.3.0-beta.4</title>
-            <pubDate>Thu, 10 Dec 2026 09:15:22 +0000</pubDate>
+            <title>0.3.0-beta.5</title>
+            <pubDate>Thu, 10 Dec 2026 13:38:12 +0000</pubDate>
             <sparkle:channel>beta</sparkle:channel>
-            <sparkle:version>0.3.0b4</sparkle:version>
-            <sparkle:shortVersionString>0.3.0-beta.4</sparkle:shortVersionString>
+            <sparkle:version>0.3.0b5</sparkle:version>
+            <sparkle:shortVersionString>0.3.0-beta.5</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion>
-            <enclosure url="https://github.com/zhangweiii/rhid/releases/download/v0.3.0-beta.4/RHID-macOS.zip" length="19347296" type="application/octet-stream" sparkle:edSignature="57PEdWtdIBN5xHU8YLaOONyL3CZiWx3G60/DP2GPYcdaeRjEqlstezpKsD/0D+TiCFg3cm8vAyrnQ9vwEmQSCw=="></enclosure>
+            <enclosure url="https://github.com/zhangweiii/rhid/releases/download/v0.3.0-beta.5/RHID-macOS.zip" length="19385604" type="application/octet-stream" sparkle:edSignature="My/qPsZj+52ewa2OmEFj75cw/oL6Du01RipHGVGyjXHt+/OBK8F1tN65VTHfeaeg7WNj+1p90oLph4NrUuA1Cw=="></enclosure>
         </item>
     </channel>
 </rss><!-- sparkle-signatures:
-edSignature: SXaJih/VgNkt4nKlAjAdukb/jlQ64MqKMBE57cm89yo2fHudUhh/IEOu+h5FwUaleD7JlmH+nOnGM7pXWtGVAA==
+edSignature: BDJowKneCUEnNDhs18OpTjdbxxM2QofIjZzxgrsPbXa9ksEybxeKo5BzULGTFLfKz2zLRlj6Y625KNhGnMG9DA==
 length: 1111
 -->
