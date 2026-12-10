@@ -31,7 +31,7 @@ for arch in arm64 amd64; do
   helper="$helpers/esptool-$target"
   tar -xzOf "$archive" "esptool-macos-$arch/esptool" > "$helper"
   chmod 755 "$helper"
-  xcrun lipo -verify_arch "$target" "$helper"
+  xcrun lipo "$helper" -verify_arch "$target"
   codesign --verify "$helper" 2>/dev/null || codesign --force --sign - "$helper"
 done
 tar -xzOf "$archive" "esptool-macos-$arch/LICENSE" > "$resources/Firmware/licenses/esptool.txt"
