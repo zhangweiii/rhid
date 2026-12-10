@@ -46,7 +46,7 @@ run: app
 
 test: test-core
 	@mkdir -p $(BUILD)
-	$(SWIFTC) $(CORE) mac/MacSerialTransport.swift mac/MacInputCapture.swift mac/Shortcut.swift tests/main.swift -o $(BUILD)/rhid-tests
+	$(SWIFTC) $(CORE) mac/Accessibility.swift mac/MacSerialTransport.swift mac/MacInputCapture.swift mac/Shortcut.swift tests/main.swift -o $(BUILD)/rhid-tests
 	$(BUILD)/rhid-tests
 	$(SWIFTC) $(CORE) mac/USBPorts.swift mac/FirmwareInstaller.swift tests/firmware/main.swift -o $(BUILD)/rhid-flash-tests
 	$(BUILD)/rhid-flash-tests

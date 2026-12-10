@@ -169,7 +169,14 @@ struct Dashboard: View {
             }
             Spacer(minLength: 8)
             if let notice = controller.controlNotice {
-                Text(notice).font(.callout).fixedSize(horizontal: false, vertical: true)
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Text(notice).font(.callout).frame(maxWidth: .infinity, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if !controller.accessibilityGranted && controller.hasEnabledForwardedShortcuts {
+                        Button("去授权…") { controller.show(.settings) }
+                            .controlSize(.small)
+                    }
+                }
             }
             if !controller.message.isEmpty { Text(controller.message).font(.caption).foregroundStyle(.secondary) }
             Divider().padding(.vertical, 9)
@@ -257,7 +264,7 @@ private struct SettingsPanel: View {
                         Spacer()
                         Button("添加组合键") { editor = .forward }
                     }
-                    ForEach(controller.forwardedShortcuts, id: \.shortcut.label) { binding in
+                    ForEach(controller.forwardedShortcuts, id: \.id) { binding in
                         HStack {
                             Toggle(binding.shortcut.label, isOn: Binding(get: { binding.isEnabled }, set: { enabled in
                                 forwardingError = controller.setForwarding(enabled, for: binding.shortcut)
@@ -267,13 +274,43 @@ private struct SettingsPanel: View {
                             }
                         }
                     }
-                    if let forwardingError { Text(forwardingError).font(.caption).foregroundStyle(.red) }
-                    if let notice = controller.controlNotice { Text(notice).font(.caption) }
-                    Text("开启的组合键在控制期间发给被控设备，关闭的由 Mac 处理。开启系统组合键转发需要辅助功能权限。")
+                    if let forwardingError {
+                        Text(forwardingError).font(.caption).foregroundStyle(.red)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if let notice = controller.controlNotice {
+                        Text(notice).font(.caption).fixedSize(horizontal: false, vertical: true)
+                    }
+                    Text("开启的组合键在控制期间发给被控设备，关闭的由 Mac 处理。")
                         .font(.caption).foregroundStyle(.secondary)
-                    Button("设置辅助功能权限") {
-                        let prompt = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
-                        _ = AXIsProcessTrustedWithOptions([prompt: true] as CFDictionary)
+                    HStack(spacing: 8) {
+                        Image(systemName: controller.accessibilityGranted ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                            .foregroundStyle(controller.accessibilityGranted ? accent : .orange)
+                        Text(controller.accessibilityGranted ? "当前 RHID 已获得系统控制权限" : "当前 RHID 尚未获得系统控制权限")
+                        Spacer()
+                        if controller.accessibilityGranted {
+                            Button("打开系统权限设置…") { controller.openAccessibilitySettings() }
+                        }
+                    }
+                    if !controller.accessibilityGranted {
+                        HStack(spacing: 10) {
+                            Button("重置并重新授权…") { controller.reauthorizeAccessibility() }
+                                .buttonStyle(.borderedProminent)
+                                .disabled(controller.resettingAccessibility)
+                            Button("打开系统权限设置…") { controller.openAccessibilitySettings() }
+                            Button("在访达中显示当前 RHID") {
+                                NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
+                            }
+                        }
+                    }
+                    if !controller.accessibilityNote.isEmpty {
+                        Text(controller.accessibilityNote).font(.caption)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if !controller.accessibilityGranted {
+                        Text("未公证的测试版更新后会变更本地签名。点「重置并重新授权…」可清除旧记录并引导开启；也可在「设备控制和数据访问」（旧系统称「辅助功能」）中先选中旧 RHID 点「－」移除，再点「＋」添加当前 RHID。")
+                            .font(.caption).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 section("USB 桥接板", "cable.connector") {
@@ -300,7 +337,9 @@ private struct SettingsPanel: View {
                     }
                 }
             }.padding(25).frame(maxWidth: .infinity, alignment: .leading)
-        }.sheet(item: $editor) { kind in
+        }
+        .onAppear { controller.refreshAccessibility() }
+        .sheet(item: $editor) { kind in
             ShortcutEditor(controller: controller, kind: kind)
         }
     }

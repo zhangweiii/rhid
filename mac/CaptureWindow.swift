@@ -14,7 +14,7 @@ final class CaptureWindow: NSWindow {
         acceptsMouseMovedEvents = true
         animationBehavior = .none
         level = .popUpMenu
-        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
+        collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary, .transient, .ignoresCycle]
         isExcludedFromWindowsMenu = true
     }
 

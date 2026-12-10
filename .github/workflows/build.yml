@@ -24,6 +24,12 @@ jobs:
         run: bash tools/release/macos.sh "$GITHUB_REF_NAME"
         env:
           RHID_FEED_URL: ${{ vars.RHID_FEED_URL }}
+          RHID_SIGN_CERT_P12: ${{ secrets.RHID_SIGN_CERT_P12 }}
+          RHID_SIGN_CERT_PASSWORD: ${{ secrets.RHID_SIGN_CERT_PASSWORD }}
+          RHID_SIGN_IDENTITY: ${{ secrets.RHID_SIGN_IDENTITY }}
+          RHID_NOTARY_KEY_P8: ${{ secrets.RHID_NOTARY_KEY_P8 }}
+          RHID_NOTARY_KEY_ID: ${{ secrets.RHID_NOTARY_KEY_ID }}
+          RHID_NOTARY_ISSUER_ID: ${{ secrets.RHID_NOTARY_ISSUER_ID }}
       - if: startsWith(github.ref, 'refs/tags/v') && !github.event.deleted
         run: bash tools/release/appcast.sh "$GITHUB_REF_NAME"
         env:

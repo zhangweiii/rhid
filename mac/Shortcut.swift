@@ -37,10 +37,19 @@ struct Shortcut: Equatable, Codable {
         code == UInt32(event.keyCode) && modifiers == Self.carbonFlags(event.modifierFlags.subtracting(flags))
     }
 
-    private static func carbonFlags(_ flags: NSEvent.ModifierFlags) -> UInt32 {
+    static func carbonFlags(_ flags: NSEvent.ModifierFlags) -> UInt32 {
         let choices: [(NSEvent.ModifierFlags, Int)] = [(.control, controlKey), (.option, optionKey),
                                                        (.shift, shiftKey), (.command, cmdKey)]
         return choices.reduce(0) { $0 | (flags.contains($1.0) ? UInt32($1.1) : 0) }
+    }
+
+    var eventFlags: NSEvent.ModifierFlags {
+        var flags: NSEvent.ModifierFlags = []
+        if modifiers & UInt32(controlKey) != 0 { flags.insert(.control) }
+        if modifiers & UInt32(optionKey) != 0 { flags.insert(.option) }
+        if modifiers & UInt32(shiftKey) != 0 { flags.insert(.shift) }
+        if modifiers & UInt32(cmdKey) != 0 { flags.insert(.command) }
+        return flags
     }
 
     static func saved(in preferences: UserDefaults) -> Shortcut {
@@ -79,6 +88,7 @@ struct Shortcut: Equatable, Codable {
 struct ForwardedShortcut: Codable {
     let shortcut: Shortcut
     var isEnabled: Bool
+    var id: String { "\(shortcut.modifiers):\(shortcut.code)" }
     var isPreset: Bool { Shortcut.forwardingPresets.contains(where: shortcut.sameKeys) }
     static let preferenceKey = "forwardedShortcutSettings"
 

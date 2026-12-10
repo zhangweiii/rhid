@@ -63,16 +63,41 @@ guard case .key(.down(43), modifiers: 8)? = MacInputCapture.input(from: stroke(k
 
 var interrupted = ShortcutRouter(exit: .commandEscape, forwarded: [.commandTab])
 expect(interrupted.route(stroke(kVK_Tab, [.command]), ignoring: []) == .forward, "已授权时转发系统组合键")
-expect(interrupted.suspendForwarding() == [UInt16(kVK_Tab)], "系统拦截中断时应释放已发往设备的主键")
-expect(interrupted.keepOnMac(stroke(kVK_Tab, [], .keyUp), ignoring: []), "降级后不重复向设备发送释放")
-expect(interrupted.keepOnMac(stroke(kVK_Tab, [.command]), ignoring: []), "拦截不可用时将已配置的系统组合留给 Mac")
-expect(!interrupted.keepOnMac(stroke(kVK_ANSI_A), ignoring: []), "降级后普通按键仍能转发")
+expect(interrupted.releasePressed() == [UInt16(kVK_Tab)], "系统拦截超时时应释放已发往设备的主键")
+expect(interrupted.route(stroke(kVK_Tab, [.command]), ignoring: []) == .forward, "超时恢复后仍接管已开启的组合")
+expect(interrupted.route(code: UInt16(kVK_Tab), modifiers: UInt32(cmdKey), down: true) == .consume, "两个入口收到同一次按下只转发一次")
+expect(interrupted.route(code: UInt16(kVK_Tab), modifiers: 0, down: false) == .forward, "不同入口收到的按下和释放可以配对")
+
+let customForward = Shortcut(code: UInt32(kVK_ANSI_S), modifiers: UInt32(cmdKey | shiftKey), key: "S")
+let combinations = Shortcut.forwardingPresets + [customForward]
+for off in combinations {
+    let active = combinations.filter { !$0.sameKeys(as: off) }
+    var keys = ShortcutRouter(exit: .commandEscape, forwarded: active, disabled: [off])
+    for key in combinations {
+        let down = stroke(Int(key.code), key.eventFlags)
+        let up = stroke(Int(key.code), [], .keyUp)
+        if key.sameKeys(as: off) {
+            expect(keys.route(down, ignoring: []) == .pass && keys.keepOnMac(down, ignoring: []), "关闭的 \(key.label) 留给 Mac")
+            expect(keys.keepOnMac(up, ignoring: []), "关闭的 \(key.label) 完整释放")
+        } else {
+            expect(keys.route(down, ignoring: []) == .forward, "仅关闭 \(off.label) 后仍能转发 \(key.label)")
+            expect(keys.route(up, ignoring: []) == .forward, "\(key.label) 在修饰键先松开时仍能释放")
+        }
+    }
+}
 
 var exitKey = Shortcut.commandEscape
 var enabled = true, attempted = 0, notices = [String]()
+var pointerCalls = [boolean_t]()
+var failFirstRestore = true
 let capture = MacInputCapture(acceptsEvents: { false }, handleWindowEvent: { _ in false },
     ignoredModifiers: { [] }, bindings: { (exitKey, [ForwardedShortcut(shortcut: .commandTab, isEnabled: enabled)]) },
     endControl: { _ in fatalError("启动可选转发失败时不应退出控制") }, shortcutNotice: { notices.append($0) },
+    associateCursor: { attached in
+        pointerCalls.append(attached)
+        if attached == 1 && failFirstRestore { failFirstRestore = false; return .failure }
+        return .success
+    },
     createTap: { _, _, _ in attempted += 1; return nil })
 for key in [Shortcut.commandEscape, .escape] {
     exitKey = key
@@ -91,6 +116,110 @@ do {
 } catch let error as BridgeError {
     expect(error.message.contains("⌘Esc"), "说明可用的返回键")
 }
+exitKey = .commandEscape
+enabled = true
+try capture.start(keyboard: true, mouse: true) { _ in }
+expect(pointerCalls == [0], "系统组合键接管失败时，鼠标仍须独占被控端")
+capture.stop()
+capture.stop()
+capture.stop()
+expect(pointerCalls == [0, 1, 1], "退出时恢复本机鼠标，系统暂时拒绝恢复时重试")
+pointerCalls.removeAll()
+enabled = false
+try capture.start(keyboard: true, mouse: true) { _ in }
+expect(pointerCalls == [0], "组合键关闭时同样独占鼠标")
+capture.stop()
+capture.stop()
+expect(pointerCalls == [0, 1], "重复结束控制不会重复恢复或显示鼠标")
+
+var mouseInputs = [CapturedInput]()
+var mouseAssociation = [boolean_t]()
+var rejectMouseCapture = false
+var mouseIsForeground = true
+var mouseEndReasons = [ControlEndReason]()
+let mouseCapture = MacInputCapture(acceptsEvents: { mouseIsForeground }, handleWindowEvent: { _ in false },
+    ignoredModifiers: { [] }, bindings: { (.commandEscape, [ForwardedShortcut(shortcut: .commandTab, isEnabled: true)]) },
+    endControl: { reason in mouseEndReasons.append(reason) }, shortcutNotice: { _ in },
+    associateCursor: { attached in
+        mouseAssociation.append(attached)
+        return attached == 0 && rejectMouseCapture ? .failure : .success
+    },
+    createTap: { _, _, _ in nil })
+let click = NSEvent.mouseEvent(with: .leftMouseDown, location: .zero, modifierFlags: [], timestamp: 0,
+    windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+try mouseCapture.start(keyboard: true, mouse: true) { mouseInputs.append($0) }
+expect(mouseAssociation == [0], "接管本机鼠标后才开始转发")
+expect(mouseCapture.handleLocalEvent(click) == nil, "控制期间的点击由被控端独占")
+expect(mouseInputs.count == 1, "鼠标点击只转发一次")
+mouseCapture.stop()
+expect(mouseAssociation == [0, 1], "返回 Mac 时恢复本机鼠标")
+expect(mouseCapture.handleLocalEvent(click) != nil && mouseInputs.count == 1, "返回后本机接收点击且停止转发")
+mouseAssociation.removeAll()
+try mouseCapture.start(keyboard: true, mouse: true) { mouseInputs.append($0) }
+mouseIsForeground = false
+expect(mouseCapture.handleLocalEvent(click) != nil, "失焦后鼠标事件交还本机")
+expect(mouseAssociation == [0, 1] && mouseEndReasons == [.lostFocus], "收到失焦后的首个事件就释放鼠标，且按失焦路径退出不抢回焦点")
+_ = mouseCapture.handleLocalEvent(click)
+expect(mouseEndReasons.count == 1 && mouseInputs.count == 1, "失焦后不重复退出或继续转发")
+mouseIsForeground = true
+rejectMouseCapture = true
+do {
+    try mouseCapture.start(keyboard: true, mouse: true) { mouseInputs.append($0) }
+    fatalError("鼠标接管失败时不应继续控制")
+} catch let error as BridgeError {
+    expect(error.message.contains("鼠标"), "鼠标接管失败时说明原因")
+}
+expect(mouseCapture.handleLocalEvent(click) != nil && mouseInputs.count == 1, "接管失败后点击交还本机，避免双端同时操作")
+
+// 即使系统拦截不可用，也要验证送达前台窗口的完整 HID 报告以及退出键路由。
+var fallbackEnds = [ControlEndReason]()
+let fallback = MacInputCapture(acceptsEvents: { true }, handleWindowEvent: { _ in false },
+    ignoredModifiers: { [] }, bindings: { (.commandEscape, combinations.map { ForwardedShortcut(shortcut: $0, isEnabled: true) }) },
+    endControl: { fallbackEnds.append($0) }, shortcutNotice: { _ in }, createTap: { _, _, _ in nil })
+var frames = [[UInt8]](), inputReports = InputReports()
+try fallback.start(keyboard: true, mouse: false) { input in
+    inputReports.handle(input) { _, report in frames.append(report) }
+}
+let expectedKeys: [(UInt8, UInt8)] = [(1,80), (1,79), (8,43), (8,44), (10,22)]
+for (key, (modifiers, usage)) in zip(combinations, expectedKeys) {
+    frames.removeAll()
+    expect(fallback.handleLocalEvent(stroke(Int(key.code), key.eventFlags)) == nil, "窗口接管 \(key.label)")
+    expect(fallback.handleLocalEvent(stroke(Int(key.code), [], .keyUp)) == nil, "窗口接管 \(key.label) 的松键")
+    expect(frames == [[modifiers,0,usage,0,0,0,0,0], [0,0,0,0,0,0,0,0]], "\(key.label) 通过前台回退路径完整发送")
+}
+expect(fallback.handleLocalEvent(stroke(kVK_Escape, [.command])) == nil && fallbackEnds == [.exit], "⌘Esc 走主动退出路径")
+fallback.stop()
+expect(fallback.handleLocalEvent(stroke(kVK_Tab, [.command])) != nil, "结束控制后窗口不再拦截")
+
+// 验证辅助功能权限重置逻辑：缺少 Bundle ID 时绝不执行全局 tccutil 重置，正常情况下先重置再打开引导。
+var resetCalls = [String]()
+var promptCalls = 0
+var resetResult: Bool?
+AccessibilityAccess.resetAndRequest(bundleID: nil, runReset: { resetCalls.append($0); return true },
+    openPrompt: { promptCalls += 1 }, completion: { resetResult = $0 })
+expect(resetCalls.isEmpty && promptCalls == 1 && resetResult == false, "缺少 Bundle ID 时不调用 tccutil，仍打开系统设置")
+resetResult = nil
+AccessibilityAccess.resetAndRequest(bundleID: "", runReset: { resetCalls.append($0); return true },
+    openPrompt: { promptCalls += 1 }, completion: { resetResult = $0 })
+expect(resetCalls.isEmpty && promptCalls == 2 && resetResult == false, "空 Bundle ID 同样禁止无参数重置")
+var order = [String]()
+let done = DispatchSemaphore(value: 0)
+DispatchQueue.global().async {
+    AccessibilityAccess.resetAndRequest(bundleID: "org.rhid.desktop", runReset: { id in
+        order.append("reset:\(id)")
+        return true
+    }, openPrompt: {
+        order.append("prompt:\(Thread.isMainThread)")
+    }, completion: { ok in
+        order.append("done:\(ok):\(Thread.isMainThread)")
+        done.signal()
+    })
+}
+let deadline = Date(timeIntervalSinceNow: 2)
+while done.wait(timeout: .now()) == .timedOut && Date() < deadline {
+    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
+}
+expect(order == ["reset:org.rhid.desktop", "prompt:true", "done:true:true"], "有效 Bundle ID 按顺序清除旧记录并在主线程打开引导")
 
 let tokens = (1...4).map { "\($0)/\(10 + $0)/3/02:00:00:00:00:0\($0)" }.joined(separator: " ")
 expect(BridgeStatus("RHID2 13 \(tokens)")?.peers.count == 4, "解析四台并发设备")

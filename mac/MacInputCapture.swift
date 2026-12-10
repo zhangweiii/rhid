@@ -1,9 +1,15 @@
 import AppKit
 
+enum ControlEndReason: Equatable {
+    case exit
+    case lostFocus
+    case interrupted(String)
+}
+
 struct ShortcutRouter {
     let exit: Shortcut
-    private(set) var forwarded: [Shortcut]
-    private var disabled: [Shortcut]
+    let forwarded: [Shortcut]
+    private let disabled: [Shortcut]
     private var pressed = Set<UInt16>()
     private var localKeys = Set<UInt16>()
     enum Action { case pass, forward, exit, consume }
@@ -16,11 +22,8 @@ struct ShortcutRouter {
 
     var exitNeedsTap: Bool { !exit.sameKeys(as: .escape) && !exit.sameKeys(as: .commandEscape) }
 
-    mutating func suspendForwarding() -> Set<UInt16> {
-        disabled.append(contentsOf: forwarded)
-        forwarded.removeAll()
+    mutating func releasePressed() -> Set<UInt16> {
         let releases = pressed
-        localKeys.formUnion(pressed)
         pressed.removeAll()
         return releases
     }
@@ -39,13 +42,16 @@ struct ShortcutRouter {
     }
 
     mutating func route(_ event: NSEvent, ignoring flags: NSEvent.ModifierFlags) -> Action {
-        if event.type == .keyUp { return pressed.remove(event.keyCode) == nil ? .pass : .forward }
-        guard event.type == .keyDown else { return .pass }
+        guard event.type == .keyDown || event.type == .keyUp else { return .pass }
         if event.isARepeat { return pressed.contains(event.keyCode) ? .consume : .pass }
-        if exit.matches(event, ignoring: flags) { return .exit }
-        guard forwarded.contains(where: { $0.matches(event, ignoring: flags) }) else { return .pass }
-        pressed.insert(event.keyCode)
-        return .forward
+        return route(code: event.keyCode, modifiers: Shortcut.carbonFlags(event.modifierFlags.subtracting(flags)), down: event.type == .keyDown)
+    }
+
+    mutating func route(code: UInt16, modifiers: UInt32, down: Bool) -> Action {
+        if !down { return pressed.remove(code) == nil ? .pass : .forward }
+        if exit.code == UInt32(code), exit.modifiers == modifiers { return .exit }
+        guard forwarded.contains(where: { $0.code == UInt32(code) && $0.modifiers == modifiers }) else { return .pass }
+        return pressed.insert(code).inserted ? .forward : .consume
     }
 }
 
@@ -56,11 +62,15 @@ final class MacInputCapture: InputCapture {
     private var keyboardEnabled = false
     private var mouseEnabled = false
     private let acceptsEvents: () -> Bool
+    private let handleWindowEvent: (NSEvent) -> Bool
     private let ignoredModifiers: () -> NSEvent.ModifierFlags
     private let bindings: () -> (exit: Shortcut, forwarded: [ForwardedShortcut])
-    private let endControl: (String?) -> Void
+    private let endControl: (ControlEndReason) -> Void
     private let shortcutNotice: (String) -> Void
     private let createTap: TapFactory
+    private let associateCursor: (boolean_t) -> CGError
+    private enum CursorState { case attached, detached, restoring }
+    private var cursorState = CursorState.attached
     private var tap: CFMachPort?
     private var tapSource: CFRunLoopSource?
     private var router: ShortcutRouter?
@@ -68,58 +78,77 @@ final class MacInputCapture: InputCapture {
     init(acceptsEvents: @escaping () -> Bool, handleWindowEvent: @escaping (NSEvent) -> Bool,
          ignoredModifiers: @escaping () -> NSEvent.ModifierFlags,
          bindings: @escaping () -> (exit: Shortcut, forwarded: [ForwardedShortcut]),
-         endControl: @escaping (String?) -> Void, shortcutNotice: @escaping (String) -> Void,
+         endControl: @escaping (ControlEndReason) -> Void, shortcutNotice: @escaping (String) -> Void,
+         associateCursor: @escaping (boolean_t) -> CGError = CGAssociateMouseAndMouseCursorPosition,
          createTap: @escaping TapFactory = { mask, callback, context in
              CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .defaultTap,
                                eventsOfInterest: mask, callback: callback, userInfo: context)
          }) {
         self.acceptsEvents = acceptsEvents
+        self.handleWindowEvent = handleWindowEvent
         self.ignoredModifiers = ignoredModifiers
         self.bindings = bindings
         self.endControl = endControl
         self.shortcutNotice = shortcutNotice
         self.createTap = createTap
+        self.associateCursor = associateCursor
         let types: NSEvent.EventTypeMask = [.keyDown, .keyUp, .flagsChanged, .mouseMoved, .scrollWheel,
             .leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp, .otherMouseDown, .otherMouseUp,
             .leftMouseDragged, .rightMouseDragged, .otherMouseDragged]
         monitor = NSEvent.addLocalMonitorForEvents(matching: types) { [weak self] event in
-            guard let self, acceptsEvents() else { return event }
-            if handleWindowEvent(event) { return nil }
-            guard let onInput = self.onInput else { return event }
-            switch event.type {
-            case .keyDown, .keyUp, .flagsChanged:
-                guard self.keyboardEnabled else { return event }
-                if self.router?.keepOnMac(event, ignoring: ignoredModifiers()) == true { return event }
-            default:
-                guard self.mouseEnabled else { return event }
-            }
-            if let input = Self.input(from: event, ignoring: ignoredModifiers()) { onInput(input) }
-            return nil
+            guard let self else { return event }
+            return self.handleLocalEvent(event)
         }
+    }
+
+    func handleLocalEvent(_ event: NSEvent) -> NSEvent? {
+        restoreCursorIfNeeded()
+        guard acceptsEvents() else {
+            if onInput != nil {
+                stop()
+                endControl(.lostFocus)
+            }
+            return event
+        }
+        if handleWindowEvent(event) { return nil }
+        guard let onInput else { return event }
+        switch event.type {
+        case .keyDown, .keyUp, .flagsChanged:
+            guard keyboardEnabled else { return event }
+            if router?.keepOnMac(event, ignoring: ignoredModifiers()) == true { return event }
+            if intercept(event) { return nil }
+        default:
+            guard mouseEnabled else { return event }
+        }
+        if let input = Self.input(from: event, ignoring: ignoredModifiers()) { onInput(input) }
+        return nil
     }
 
     func start(keyboard: Bool, mouse: Bool, onInput: @escaping (CapturedInput) -> Void) throws {
         stop()
+        guard cursorState == .attached else { throw BridgeError("正在恢复本机鼠标，请稍后再开始控制。") }
         guard monitor != nil else { throw BridgeError("无法接收窗口的键鼠输入，请重新打开 RHID。") }
         let keys = bindings()
         let activeKeys = keyboard ? keys.forwarded.filter(\.isEnabled).map(\.shortcut) : []
         let disabledKeys = keys.forwarded.filter { !$0.isEnabled }.map(\.shortcut)
         let session = ShortcutRouter(exit: keys.exit, forwarded: activeKeys, disabled: disabledKeys)
         router = session
-        // 前台窗口自身可处理 Esc 和 ⌘Esc，默认设置无需先申请系统拦截权限。
-        if (session.exitNeedsTap || !activeKeys.isEmpty) && !startTap() {
+        // 前台窗口自身可处理 Esc 和 ⌘Esc；系统级组合键接管需要辅助功能授权。
+        if (!activeKeys.isEmpty || session.exitNeedsTap) && !startTap() {
             if session.exitNeedsTap {
                 stop()
                 throw BridgeError(Self.exitUnavailable)
             }
-            suspendSystemShortcuts()
+            let labels = activeKeys.map(\.label).joined(separator: "、")
+            shortcutNotice("macOS 未允许 RHID 接管 \(labels)。窗口收到的按键仍会转发，可按 \(session.exit.label) 回到 Mac。")
         }
         if mouse {
-            guard CGAssociateMouseAndMouseCursorPosition(0) == .success else {
+            guard associateCursor(0) == .success else {
                 stop()
                 throw BridgeError("无法接管鼠标，请把窗口切到前台后重试。")
             }
             NSCursor.hide()
+            cursorState = .detached
         }
         keyboardEnabled = keyboard
         mouseEnabled = mouse
@@ -128,38 +157,50 @@ final class MacInputCapture: InputCapture {
 
     private static let exitUnavailable = "无法接管设置的返回快捷键。请允许 RHID 使用辅助功能，或将「回到 Mac」改为 ⌘Esc 后重试。"
 
-    private func suspendSystemShortcuts() {
-        let releases = router?.suspendForwarding() ?? []
-        for code in releases {
-            if let usage = Self.usage[code] { onInput?(.key(.up(usage), modifiers: 0)) }
-        }
-        shortcutNotice("系统组合键转发暂不可用，普通键鼠仍可控制。请在「系统设置 → 隐私与安全性 → 辅助功能」中确认已允许当前 RHID，然后重新开始控制。")
-    }
-
     private func startTap() -> Bool {
         let mask = (CGEventMask(1) << CGEventType.keyDown.rawValue) | (CGEventMask(1) << CGEventType.keyUp.rawValue)
         guard let port = createTap(mask, { _, type, event, context in
                     guard let context else { return Unmanaged.passUnretained(event) }
                     let owner = Unmanaged<MacInputCapture>.fromOpaque(context).takeUnretainedValue()
-                    if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-                        owner.stopTap()
-                        if owner.router?.exitNeedsTap == true { owner.endControl(MacInputCapture.exitUnavailable) }
-                        else { owner.suspendSystemShortcuts() }
-                    } else if owner.intercept(event) { return nil }
+                    if type == .tapDisabledByTimeout, let port = owner.tap {
+                        CGEvent.tapEnable(tap: port, enable: true)
+                        owner.releaseInterceptedKeys()
+                        if !CGEvent.tapIsEnabled(tap: port) { owner.handleTapDisabled() }
+                    } else if type == .tapDisabledByUserInput {
+                        owner.handleTapDisabled()
+                    } else if owner.onInput != nil, owner.acceptsEvents(), let key = NSEvent(cgEvent: event),
+                              owner.intercept(key) { return nil }
                     return Unmanaged.passUnretained(event)
                 }, Unmanaged.passUnretained(self).toOpaque()) else { return false }
         tap = port
         tapSource = CFMachPortCreateRunLoopSource(nil, port, 0)
         CFRunLoopAddSource(CFRunLoopGetMain(), tapSource, .commonModes)
         CGEvent.tapEnable(tap: port, enable: true)
-        return true
+        if CGEvent.tapIsEnabled(tap: port) { return true }
+        stopTap()
+        return false
     }
 
-    private func intercept(_ cg: CGEvent) -> Bool {
-        guard onInput != nil, acceptsEvents(), let event = NSEvent(cgEvent: cg) else { return false }
+    private func releaseInterceptedKeys() {
+        for code in router?.releasePressed() ?? [] {
+            if let usage = Self.usage[code] { onInput?(.key(.up(usage), modifiers: 0)) }
+        }
+    }
+
+    private func handleTapDisabled() {
+        releaseInterceptedKeys()
+        stopTap()
+        if router?.exitNeedsTap == true {
+            endControl(.interrupted(Self.exitUnavailable))
+        } else if let exit = router?.exit {
+            shortcutNotice("系统已暂停组合键接管。窗口收到的按键仍会转发，可按 \(exit.label) 回到 Mac。")
+        }
+    }
+
+    private func intercept(_ event: NSEvent) -> Bool {
         let flags = ignoredModifiers()
         switch router?.route(event, ignoring: flags) {
-        case .exit: endControl(nil)
+        case .exit: endControl(.exit)
         case .forward:
             if let input = Self.input(from: event, ignoring: flags) { onInput?(input) }
         case .consume: break
@@ -182,12 +223,17 @@ final class MacInputCapture: InputCapture {
         stopTap()
         router = nil
         onInput = nil
-        if mouseEnabled {
-            CGAssociateMouseAndMouseCursorPosition(1)
+        if cursorState == .detached {
+            cursorState = .restoring
             NSCursor.unhide()
         }
+        restoreCursorIfNeeded()
         keyboardEnabled = false
         mouseEnabled = false
+    }
+
+    private func restoreCursorIfNeeded() {
+        if cursorState == .restoring, associateCursor(1) == .success { cursorState = .attached }
     }
 
     deinit {

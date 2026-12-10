@@ -26,6 +26,7 @@ final class BridgeController: NSObject, ObservableObject, NSApplicationDelegate,
         return connectedUSB
     }
     private var nextScan = 0.0, nextPing = 0.0, lastReply = -Double.infinity
+    private var nextAccessibilityCheck = 0.0
     private var started = 0.0
     private var nameQueries = [UInt32: Double]()
     private var reports = InputReports()
@@ -56,6 +57,13 @@ final class BridgeController: NSObject, ObservableObject, NSApplicationDelegate,
     @Published private(set) var shortcutActive = false
     @Published private(set) var recording = false
     @Published private(set) var shortcutNote = ""
+    @Published private(set) var accessibilityGranted = AccessibilityAccess.isGranted
+    @Published private(set) var accessibilityNote = ""
+    @Published private(set) var resettingAccessibility = false
+    var hasEnabledForwardedShortcuts: Bool {
+        forwardedShortcuts.contains(where: \.isEnabled) ||
+            (!exitShortcut.sameKeys(as: .escape) && !exitShortcut.sameKeys(as: .commandEscape))
+    }
     private var uptime: Double { ProcessInfo.processInfo.systemUptime }
 
     init(path: String?, preferences: UserDefaults = .standard,
@@ -89,7 +97,13 @@ final class BridgeController: NSObject, ObservableObject, NSApplicationDelegate,
         window.acceptsMouseMovedEvents = true
         window.isReleasedWhenClosed = false
         window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
-        window.contentView = NSHostingView(rootView: Dashboard(controller: self))
+        let container = NSView(frame: window.contentRect(forFrameRect: window.frame))
+        let hosting = NSHostingView(rootView: Dashboard(controller: self))
+        hosting.sizingOptions = []
+        hosting.frame = container.bounds
+        hosting.autoresizingMask = [.width, .height]
+        container.addSubview(hosting)
+        window.contentView = container
         window.center()
         menuBar = MenuBar(self)
         appUpdates.start()
@@ -97,19 +111,30 @@ final class BridgeController: NSObject, ObservableObject, NSApplicationDelegate,
         shortcutActive = hotKey.install(shortcut)
         if !shortcutActive { shortcutNote = "快捷键已被占用，可录制其他组合。" }
         inputCapture = MacInputCapture(
-            acceptsEvents: { [weak self] in
-                guard let self else { return false }
-                return NSApp.isActive && (self.window.isKeyWindow || self.captureWindow.isKeyWindow) && self.window.attachedSheet == nil
-            },
+            acceptsEvents: { [weak self] in self?.captureIsInForeground ?? false },
             handleWindowEvent: { [weak self] event in self?.handleWindowEvent(event) ?? false },
             ignoredModifiers: { [weak self] in self?.heldShortcutFlags ?? [] },
             bindings: { [weak self] in (self?.exitShortcut ?? .commandEscape, self?.forwardedShortcuts ?? []) },
-            endControl: { [weak self] note in
-                self?.stop()
-                if let note { self?.show(.devices); self?.controlNotice = note }
+            endControl: { [weak self] reason in
+                switch reason {
+                case .exit:
+                    self?.stop(restoreFocus: true)
+                case .lostFocus:
+                    self?.stop(restoreFocus: false)
+                case .interrupted(let note):
+                    self?.stop(restoreFocus: false)
+                    self?.controlNotice = note
+                }
             },
             shortcutNotice: { [weak self] note in self?.controlNotice = note }
         )
+        let workspace = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.activeSpaceDidChangeNotification, NSWorkspace.sessionDidResignActiveNotification,
+                     NSWorkspace.willSleepNotification] {
+            workspace.addObserver(self, selector: #selector(workspaceChanged), name: name, object: nil)
+        }
+        NotificationCenter.default.addObserver(self, selector: #selector(appDidBecomeActive),
+                                               name: NSApplication.didBecomeActiveNotification, object: nil)
         let clock = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in self?.tick() }
         timer = clock
         RunLoop.main.add(clock, forMode: .common)
@@ -126,7 +151,46 @@ final class BridgeController: NSObject, ObservableObject, NSApplicationDelegate,
         stop(restoreFocus: false)
         recording = false
         panel = page
+        refreshAccessibility()
         showWindow()
+    }
+
+    func refreshAccessibility() {
+        let granted = AccessibilityAccess.isGranted
+        if accessibilityGranted != granted {
+            accessibilityGranted = granted
+            if granted {
+                accessibilityNote = ""
+                if controlNotice?.contains("未允许") == true || controlNotice?.contains("辅助功能") == true {
+                    controlNotice = nil
+                }
+            }
+        }
+    }
+
+    func openAccessibilitySettings() {
+        AccessibilityAccess.openSettings(prompt: !accessibilityGranted)
+        refreshAccessibility()
+    }
+
+    func reauthorizeAccessibility() {
+        guard !resettingAccessibility else { return }
+        resettingAccessibility = true
+        accessibilityNote = "正在清除旧版本权限记录…"
+        AccessibilityAccess.resetAndRequest { [weak self] resetOK in
+            guard let self else { return }
+            self.resettingAccessibility = false
+            self.refreshAccessibility()
+            if !self.accessibilityGranted {
+                self.accessibilityNote = resetOK
+                    ? "已清除旧版本权限记录，请在刚打开的系统设置中开启 RHID。若开启后此处未自动变为已授权，请退出并重新打开 RHID。"
+                    : "未能自动清除旧记录。请在系统设置的「设备控制和数据访问」或「辅助功能」中先选中旧 RHID 点「－」移除，再点「＋」添加当前 RHID。"
+            }
+        }
+    }
+
+    @objc private func appDidBecomeActive(_ note: Notification) {
+        refreshAccessibility()
     }
 
     private func showWindow() {
@@ -191,7 +255,8 @@ final class BridgeController: NSObject, ObservableObject, NSApplicationDelegate,
         if old == .picker { window.orderOut(nil) } else { captureWindow.orderOut(nil) }
         if restoreFocus, NSApp.isActive {
             if let previousApp, !previousApp.isTerminated { previousApp.activate(options: [.activateIgnoringOtherApps]) }
-            else { NSApp.hide(nil) }
+            // 从 RHID 自身开始控制时，返回设备窗口，保持下一次控制可用。
+            else { showWindow() }
         }
         previousApp = nil
     }
@@ -419,18 +484,26 @@ final class BridgeController: NSObject, ObservableObject, NSApplicationDelegate,
     }
 
     private func beginCapture(_ peer: BridgePeer) {
-        let receiver = shortcutView == .capture ? captureWindow : window
-        guard receiver.isKeyWindow, NSApp.isActive, let inputCapture else { return }
+        guard captureIsInForeground, let inputCapture else { return }
         do {
             try inputCapture.start(keyboard: peer.mask & 1 != 0, mouse: peer.mask & 2 != 0) { [weak self] input in
                 self?.forward(input)
             }
             capturing = true
         } catch {
-            stop()
+            stop(restoreFocus: false)
             show(.devices)
             controlNotice = error.localizedDescription
         }
+    }
+
+    private var captureIsInForeground: Bool {
+        let receiver = shortcutView == .capture ? captureWindow : window
+        return NSApp.isActive && receiver.isKeyWindow && receiver.isVisible && receiver.isOnActiveSpace && window.attachedSheet == nil
+    }
+
+    @objc private func workspaceChanged(_ note: Notification) {
+        if target != nil { stop(restoreFocus: false) }
     }
 
     func stop(restoreFocus: Bool = true) {
@@ -440,10 +513,10 @@ final class BridgeController: NSObject, ObservableObject, NSApplicationDelegate,
     }
 
     private func releaseTarget() {
+        inputCapture?.stop()
         guard target != nil else { return }
         target = nil
         capturing = false
-        inputCapture?.stop()
         reports = InputReports()
         selectionKeys.removeAll()
         heldShortcutFlags = []
@@ -494,6 +567,13 @@ final class BridgeController: NSObject, ObservableObject, NSApplicationDelegate,
 
     private func tick() {
         let now = uptime
+        // 数字直选交接窗口时可能收不到启动组合的松键事件；松开后不要再屏蔽新的 ⌃ 或 ⌘。
+        if !heldShortcutFlags.isEmpty { heldShortcutFlags.formIntersection(NSEvent.modifierFlags) }
+        if capturing && !captureIsInForeground { stop(restoreFocus: false) }
+        if !accessibilityGranted && window.isVisible && now >= nextAccessibilityCheck {
+            nextAccessibilityCheck = now + 0.5
+            refreshAccessibility()
+        }
         appUpdates.resumeIfIdle()
         if case .writing = installation { return }
         if case let .restarting(board, deadline) = installation, now > deadline {
@@ -537,6 +617,9 @@ final class BridgeController: NSObject, ObservableObject, NSApplicationDelegate,
                     else if !capturing && reply.activeToken == target.token { beginCapture(target) }
                 }
             }
+            if let target, !capturing, status?.activeToken == target.token, captureIsInForeground {
+                beginCapture(target)
+            }
             if disconnecting.values.contains(where: { now - $0 > 3 }) {
                 disconnecting = disconnecting.filter { now - $0.value <= 3 }
                 message = "设备仍在线，可以重试断开。"
@@ -579,6 +662,8 @@ final class BridgeController: NSObject, ObservableObject, NSApplicationDelegate,
     func windowWillClose(_ notification: Notification) { recording = false; stop(restoreFocus: false) }
     func applicationWillResignActive(_ notification: Notification) { stop(restoreFocus: false) }
     func applicationWillTerminate(_ notification: Notification) {
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
+        NotificationCenter.default.removeObserver(self)
         stop()
         timer?.invalidate()
         inputCapture = nil
