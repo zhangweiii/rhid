@@ -3,12 +3,28 @@ import AppKit
 struct ShortcutRouter {
     let exit: Shortcut
     let forwarded: [Shortcut]
+    let disabled: [Shortcut]
     private var pressed = Set<UInt16>()
+    private var localKeys = Set<UInt16>()
     enum Action { case pass, forward, exit, consume }
 
-    init(exit: Shortcut, forwarded: [Shortcut]) {
+    init(exit: Shortcut, forwarded: [Shortcut], disabled: [Shortcut] = []) {
         self.exit = exit
         self.forwarded = forwarded
+        self.disabled = disabled
+    }
+
+    // 即使 macOS 没有为关闭的组合注册系统动作，窗口也应让它走本机事件路径。
+    mutating func keepOnMac(_ event: NSEvent, ignoring flags: NSEvent.ModifierFlags) -> Bool {
+        if event.type == .keyUp { return localKeys.remove(event.keyCode) != nil }
+        guard event.type == .keyDown else { return false }
+        if event.isARepeat { return localKeys.contains(event.keyCode) }
+        guard disabled.contains(where: { $0.matches(event, ignoring: flags) }) else {
+            localKeys.remove(event.keyCode)
+            return false
+        }
+        localKeys.insert(event.keyCode)
+        return true
     }
 
     mutating func route(_ event: NSEvent, ignoring flags: NSEvent.ModifierFlags) -> Action {
@@ -29,7 +45,7 @@ final class MacInputCapture: InputCapture {
     private var mouseEnabled = false
     private let acceptsEvents: () -> Bool
     private let ignoredModifiers: () -> NSEvent.ModifierFlags
-    private let bindings: () -> (exit: Shortcut, forwarded: [Shortcut])
+    private let bindings: () -> (exit: Shortcut, forwarded: [ForwardedShortcut])
     private let endControl: (String?) -> Void
     private var tap: CFMachPort?
     private var tapSource: CFRunLoopSource?
@@ -37,7 +53,7 @@ final class MacInputCapture: InputCapture {
 
     init(acceptsEvents: @escaping () -> Bool, handleWindowEvent: @escaping (NSEvent) -> Bool,
          ignoredModifiers: @escaping () -> NSEvent.ModifierFlags,
-         bindings: @escaping () -> (exit: Shortcut, forwarded: [Shortcut]),
+         bindings: @escaping () -> (exit: Shortcut, forwarded: [ForwardedShortcut]),
          endControl: @escaping (String?) -> Void) {
         self.acceptsEvents = acceptsEvents
         self.ignoredModifiers = ignoredModifiers
@@ -53,6 +69,7 @@ final class MacInputCapture: InputCapture {
             switch event.type {
             case .keyDown, .keyUp, .flagsChanged:
                 guard self.keyboardEnabled else { return event }
+                if self.router?.keepOnMac(event, ignoring: ignoredModifiers()) == true { return event }
             default:
                 guard self.mouseEnabled else { return event }
             }
@@ -65,8 +82,12 @@ final class MacInputCapture: InputCapture {
         stop()
         guard monitor != nil else { throw BridgeError("无法接收窗口的键鼠输入，请重新打开 RHID。") }
         let keys = bindings()
-        if !keys.exit.sameKeys(as: .escape) || (keyboard && !keys.forwarded.isEmpty) {
-            try startTap(exit: keys.exit, forwarded: keyboard ? keys.forwarded : [])
+        let activeKeys = keyboard ? keys.forwarded.filter(\.isEnabled).map(\.shortcut) : []
+        let disabledKeys = keys.forwarded.filter { !$0.isEnabled }.map(\.shortcut)
+        router = ShortcutRouter(exit: keys.exit, forwarded: activeKeys, disabled: disabledKeys)
+        // 前台窗口自身可处理 Esc 和 ⌘Esc，默认设置无需先申请系统拦截权限。
+        if !(keys.exit.sameKeys(as: .escape) || keys.exit.sameKeys(as: .commandEscape)) || !activeKeys.isEmpty {
+            try startTap()
         }
         if mouse {
             guard CGAssociateMouseAndMouseCursorPosition(0) == .success else {
@@ -80,7 +101,7 @@ final class MacInputCapture: InputCapture {
         self.onInput = onInput
     }
 
-    private func startTap(exit: Shortcut, forwarded: [Shortcut]) throws {
+    private func startTap() throws {
         let mask = (CGEventMask(1) << CGEventType.keyDown.rawValue) | (CGEventMask(1) << CGEventType.keyUp.rawValue)
         guard let port = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap,
                 options: .defaultTap, eventsOfInterest: mask, callback: { _, type, event, context in
@@ -93,7 +114,6 @@ final class MacInputCapture: InputCapture {
                 }, userInfo: Unmanaged.passUnretained(self).toOpaque()) else {
             throw BridgeError("自定义控制键需要辅助功能权限。请在系统设置 → 隐私与安全性 → 辅助功能中允许 RHID，再重新开始控制。")
         }
-        router = ShortcutRouter(exit: exit, forwarded: forwarded)
         tap = port
         tapSource = CFMachPortCreateRunLoopSource(nil, port, 0)
         CFRunLoopAddSource(CFRunLoopGetMain(), tapSource, .commonModes)

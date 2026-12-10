@@ -33,6 +33,21 @@ func stroke(_ code: Int, _ flags: NSEvent.ModifierFlags = [], _ type: NSEvent.Ev
                      keyCode: UInt16(code))!
 }
 let customExit = Shortcut(code: UInt32(kVK_Escape), modifiers: UInt32(controlKey | shiftKey), key: "Esc")
+let presets = ForwardedShortcut.saved(in: prefs)
+expect(presets.map(\.shortcut.label) == ["⌃←", "⌃→", "⌘Tab", "⌘空格"] && presets.allSatisfy { !$0.isEnabled }, "新安装显示四个关闭的预设")
+var defaultRouting = ShortcutRouter(exit: .commandEscape, forwarded: [], disabled: presets.map(\.shortcut))
+expect(defaultRouting.route(stroke(kVK_Escape, [.command]), ignoring: []) == .exit, "⌘Esc 回到 Mac")
+expect(defaultRouting.route(stroke(kVK_Escape), ignoring: []) == .pass, "普通 Esc 仍然可转发")
+expect(defaultRouting.route(stroke(kVK_Tab, [.command]), ignoring: []) == .pass, "关闭的组合不会被系统事件拦截器接管")
+expect(defaultRouting.keepOnMac(stroke(kVK_Tab, [.command]), ignoring: []), "落到窗口的已关闭组合仍交给 Mac")
+expect(defaultRouting.keepOnMac(stroke(kVK_Tab, [], .keyUp), ignoring: []), "先松开 Command 时 Tab 的释放也交给 Mac")
+expect(!defaultRouting.keepOnMac(stroke(kVK_Tab), ignoring: []), "普通 Tab 仍然可以发送")
+prefs.set(try JSONEncoder().encode([Shortcut.commandTab, customExit]), forKey: "forwardedShortcuts")
+var migrated = ForwardedShortcut.saved(in: prefs)
+expect(migrated.count == 5 && migrated.filter(\.isEnabled).map(\.shortcut) == [.commandTab, customExit], "保留旧版手动开启的预设与自定义项")
+migrated[2].isEnabled = false
+prefs.set(try JSONEncoder().encode(migrated), forKey: ForwardedShortcut.preferenceKey)
+expect(ForwardedShortcut.saved(in: prefs).filter(\.isEnabled).map(\.shortcut) == [customExit], "再次加载不会从旧偏好重新启用已关闭的组合")
 var routing = ShortcutRouter(exit: customExit, forwarded: [.commandTab])
 expect(routing.route(stroke(kVK_Tab, [.command]), ignoring: []) == .forward, "接管配置的 ⌘Tab")
 expect(routing.route(stroke(kVK_Tab, [.command], repeat: true), ignoring: []) == .consume, "持续按住组合键不重复发送按下")

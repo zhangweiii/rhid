@@ -87,12 +87,14 @@ struct Dashboard: View {
             if let board = controller.upgradeBoard, let revision = controller.bundledRevision {
                 HStack {
                     Text(controller.status?.firmwareRevision.map { "桥接板固件可从版本 \($0) 升级到 \(revision)" }
-                         ?? "当前固件版本未知，可升级到版本 \(revision)")
+                         ?? "桥接板固件版本未知，可继续使用或安装内置版本 \(revision)。")
                     Spacer()
                     if controller.ports.count > 1 && controller.chosenPort.isEmpty {
                         Button("选择桥接板") { controller.show(.settings) }
                     } else {
-                        Button("升级固件") { controller.confirmInstall(board) }.disabled(controller.busyForAppUpdate)
+                        Button(controller.status?.firmwareRevision == nil ? "安装内置固件…" : "升级固件…") {
+                            controller.confirmInstall(board)
+                        }.disabled(controller.busyForAppUpdate)
                     }
                 }.font(.callout).padding(.top, 12)
             }
@@ -218,6 +220,7 @@ private enum ControlKeyEditor: String, Identifiable {
 private struct SettingsPanel: View {
     @ObservedObject var controller: BridgeController
     @State private var editor: ControlKeyEditor?
+    @State private var forwardingError: String?
 
     var body: some View {
         ScrollView {
@@ -234,7 +237,7 @@ private struct SettingsPanel: View {
                         } label: { Image(systemName: "ellipsis.circle") }
                         .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().accessibilityLabel("快捷键操作")
                     }
-                    Text("接着按设备编号就能开始控制。按住快捷键约半秒可查看列表，按 Esc 返回。")
+                    Text("接着按设备编号就能开始控制。按住快捷键约半秒可查看列表，按 Esc 收起列表。")
                         .font(.caption).foregroundStyle(.secondary)
                     if !controller.shortcutNote.isEmpty { Text(controller.shortcutNote).font(.caption).foregroundStyle(.secondary) }
                 }
@@ -251,14 +254,18 @@ private struct SettingsPanel: View {
                         Spacer()
                         Button("添加组合键") { editor = .forward }
                     }
-                    ForEach(controller.forwardedShortcuts, id: \.label) { binding in
+                    ForEach(controller.forwardedShortcuts, id: \.shortcut.label) { binding in
                         HStack {
-                            Text(binding.label)
-                            Spacer()
-                            Button("移除") { controller.removeForwardedShortcut(binding) }
+                            Toggle(binding.shortcut.label, isOn: Binding(get: { binding.isEnabled }, set: { enabled in
+                                forwardingError = controller.setForwarding(enabled, for: binding.shortcut)
+                            })).toggleStyle(.switch)
+                            if !binding.isPreset {
+                                Button("移除") { controller.removeForwardedShortcut(binding.shortcut); forwardingError = nil }
+                            }
                         }
                     }
-                    Text("控制期间优先转发列出的组合，例如 ⌘Tab。自定义控制键需在系统设置中允许 RHID 使用辅助功能。")
+                    if let forwardingError { Text(forwardingError).font(.caption).foregroundStyle(.red) }
+                    Text("开启的组合键在控制期间发给被控设备，关闭的由 Mac 处理。开启系统组合键转发需要辅助功能权限。")
                         .font(.caption).foregroundStyle(.secondary)
                     Button("设置辅助功能权限") {
                         let prompt = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
@@ -315,7 +322,9 @@ private struct ShortcutEditor: View {
     init(controller: BridgeController, kind: ControlKeyEditor) {
         self.controller = controller
         self.kind = kind
-        _draft = State(initialValue: kind == .exit ? controller.exitShortcut : .commandTab)
+        var initial = kind == .exit ? controller.exitShortcut : Shortcut.commandTab
+        if kind == .forward { initial.modifiers = 0 }
+        _draft = State(initialValue: initial)
     }
 
     var body: some View {
@@ -344,7 +353,7 @@ private struct ShortcutEditor: View {
                 Button("保存") {
                     if let reason = controller.saveControlShortcut(draft, forExit: kind == .exit) { error = reason }
                     else { dismiss() }
-                }.keyboardShortcut(.defaultAction)
+                }.keyboardShortcut(.defaultAction).disabled(kind == .forward && draft.modifiers == 0)
             }
         }.padding(22).frame(width: 385)
     }

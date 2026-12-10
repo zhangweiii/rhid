@@ -7,7 +7,14 @@ struct Shortcut: Equatable, Codable {
     var key: String
     static let standard = Shortcut(code: UInt32(kVK_ANSI_K), modifiers: UInt32(controlKey | cmdKey), key: "K")
     static let escape = Shortcut(code: UInt32(kVK_Escape), modifiers: 0, key: "Esc")
+    static let commandEscape = Shortcut(code: UInt32(kVK_Escape), modifiers: UInt32(cmdKey), key: "Esc")
     static let commandTab = Shortcut(code: UInt32(kVK_Tab), modifiers: UInt32(cmdKey), key: "Tab")
+    static let forwardingPresets = [
+        Shortcut(code: UInt32(kVK_LeftArrow), modifiers: UInt32(controlKey), key: "←"),
+        Shortcut(code: UInt32(kVK_RightArrow), modifiers: UInt32(controlKey), key: "→"),
+        commandTab,
+        Shortcut(code: UInt32(kVK_Space), modifiers: UInt32(cmdKey), key: "空格")
+    ]
     static let modifierChoices = [(controlKey, "⌃"), (optionKey, "⌥"), (shiftKey, "⇧"), (cmdKey, "⌘")]
     // 使用物理键位选择，⌘Tab 等被系统占用的组合也可以在界面内设置。
     static let keyChoices: [(UInt32, String)] = [
@@ -66,6 +73,28 @@ struct Shortcut: Equatable, Codable {
         code = UInt32(event.keyCode)
         modifiers = Self.carbonFlags(flags)
         key = char == " " ? "空格" : String(char)
+    }
+}
+
+struct ForwardedShortcut: Codable {
+    let shortcut: Shortcut
+    var isEnabled: Bool
+    var isPreset: Bool { Shortcut.forwardingPresets.contains(where: shortcut.sameKeys) }
+    static let preferenceKey = "forwardedShortcutSettings"
+
+    static func saved(in preferences: UserDefaults) -> [Self] {
+        let decoder = JSONDecoder()
+        let saved: [Self]
+        if let data = preferences.data(forKey: preferenceKey), let rows = try? decoder.decode([Self].self, from: data) {
+            saved = rows
+        } else {
+            let legacy = preferences.data(forKey: "forwardedShortcuts").flatMap { try? decoder.decode([Shortcut].self, from: $0) } ?? []
+            saved = legacy.map { Self(shortcut: $0, isEnabled: true) }
+        }
+        let presets = Shortcut.forwardingPresets.map { key in
+            Self(shortcut: key, isEnabled: saved.first { key.sameKeys(as: $0.shortcut) }?.isEnabled ?? false)
+        }
+        return presets + saved.filter { !$0.isPreset }
     }
 }
 

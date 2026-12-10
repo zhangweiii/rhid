@@ -35,12 +35,12 @@ func versionedStatus(_ chunks: [String]) throws -> BridgeStatus {
     return try SerialLink(transport: serial).readStatus().last!
 }
 let oldBoard = try versionedStatus(["RHID1 0 0 0\n"])
-precondition(oldBoard.firmwareRevision == nil && oldBoard.offersFirmware(1))
+precondition(oldBoard.firmwareRevision == nil && oldBoard.offersFirmware(1), "未报告版本时保留可选安装入口")
 let currentBoard = try versionedStatus(["RHID", "V 10\nRHID2 0\nRHID1 0 0 0\n"])
 precondition(currentBoard.firmwareRevision == 10 && !currentBoard.legacy)
 precondition(!currentBoard.offersFirmware(10) && !currentBoard.offersFirmware(2) && currentBoard.offersFirmware(11))
 let unknown = try versionedStatus(["RHIDV abc\nRHID2 0\n"])
-precondition(unknown.firmwareRevision == nil)
+precondition(unknown.firmwareRevision == nil && unknown.offersFirmware(1))
 
 var reports = InputReports()
 func send(_ input: CapturedInput) throws { try reports.handle(input, send: link.sendReport) }

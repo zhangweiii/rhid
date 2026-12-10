@@ -51,7 +51,7 @@ final class BridgeController: NSObject, ObservableObject, NSApplicationDelegate,
     @Published private(set) var aliases: [String: String]
     @Published private(set) var shortcut: Shortcut
     @Published private(set) var exitShortcut: Shortcut
-    @Published private(set) var forwardedShortcuts: [Shortcut]
+    @Published private(set) var forwardedShortcuts: [ForwardedShortcut]
     @Published private(set) var shortcutActive = false
     @Published private(set) var recording = false
     @Published private(set) var shortcutNote = ""
@@ -65,8 +65,17 @@ final class BridgeController: NSObject, ObservableObject, NSApplicationDelegate,
         chosenPort = path ?? preferences.string(forKey: "usbPort") ?? ""
         aliases = preferences.dictionary(forKey: "deviceAliases") as? [String: String] ?? [:]
         shortcut = Shortcut.saved(in: preferences)
-        exitShortcut = preferences.data(forKey: "exitShortcut").flatMap { try? JSONDecoder().decode(Shortcut.self, from: $0) } ?? .escape
-        forwardedShortcuts = preferences.data(forKey: "forwardedShortcuts").flatMap { try? JSONDecoder().decode([Shortcut].self, from: $0) } ?? []
+        let bindings = ForwardedShortcut.saved(in: preferences)
+        forwardedShortcuts = bindings
+        if let data = preferences.data(forKey: "exitShortcut"), let saved = try? JSONDecoder().decode(Shortcut.self, from: data) {
+            exitShortcut = saved
+        } else if bindings.contains(where: { $0.isEnabled && $0.shortcut.sameKeys(as: .commandEscape) }) {
+            // 旧版用户可能已经把 ⌘Esc 专门留给被控端。
+            exitShortcut = .escape
+            preferences.set(try? JSONEncoder().encode(Shortcut.escape), forKey: "exitShortcut")
+        } else {
+            exitShortcut = .commandEscape
+        }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -93,7 +102,7 @@ final class BridgeController: NSObject, ObservableObject, NSApplicationDelegate,
             },
             handleWindowEvent: { [weak self] event in self?.handleWindowEvent(event) ?? false },
             ignoredModifiers: { [weak self] in self?.heldShortcutFlags ?? [] },
-            bindings: { [weak self] in (self?.exitShortcut ?? .escape, self?.forwardedShortcuts ?? []) },
+            bindings: { [weak self] in (self?.exitShortcut ?? .commandEscape, self?.forwardedShortcuts ?? []) },
             endControl: { [weak self] note in
                 self?.stop()
                 if let note { self?.show(.devices); self?.message = note }
@@ -218,7 +227,7 @@ final class BridgeController: NSObject, ObservableObject, NSApplicationDelegate,
 
     func applyShortcut(_ value: Shortcut) {
         recording = false
-        guard !exitShortcut.sameKeys(as: value), !forwardedShortcuts.contains(where: { $0.sameKeys(as: value) }) else {
+        guard !exitShortcut.sameKeys(as: value), !forwardedShortcuts.contains(where: { $0.isEnabled && $0.shortcut.sameKeys(as: value) }) else {
             shortcutNote = "这个组合已用于退出控制或转发。"
             return
         }
@@ -231,26 +240,38 @@ final class BridgeController: NSObject, ObservableObject, NSApplicationDelegate,
 
     func saveControlShortcut(_ value: Shortcut, forExit: Bool) -> String? {
         if shortcut.sameKeys(as: value) { return "这个组合已用于选择设备。" }
-        if forwardedShortcuts.contains(where: { $0.sameKeys(as: value) }) { return "这个组合已在转发列表中。" }
         if forExit {
+            if forwardedShortcuts.contains(where: { $0.isEnabled && $0.shortcut.sameKeys(as: value) }) {
+                return "请先关闭这个组合的转发。"
+            }
             exitShortcut = value
             preferences.set(try? JSONEncoder().encode(value), forKey: "exitShortcut")
         } else {
             if value.modifiers == 0 { return "请至少选择一个修饰键。" }
             if exitShortcut.sameKeys(as: value) { return "这个组合已用于退出控制。" }
-            forwardedShortcuts.append(value)
+            if forwardedShortcuts.contains(where: { $0.shortcut.sameKeys(as: value) }) { return "列表中已有这个组合，可直接使用开关。" }
+            forwardedShortcuts.append(ForwardedShortcut(shortcut: value, isEnabled: true))
             saveForwardedShortcuts()
         }
         return nil
     }
 
+    func setForwarding(_ enabled: Bool, for value: Shortcut) -> String? {
+        if enabled && shortcut.sameKeys(as: value) { return "这个组合已用于选择设备。" }
+        if enabled && exitShortcut.sameKeys(as: value) { return "这个组合已用于退出控制。" }
+        guard let index = forwardedShortcuts.firstIndex(where: { $0.shortcut.sameKeys(as: value) }) else { return nil }
+        forwardedShortcuts[index].isEnabled = enabled
+        saveForwardedShortcuts()
+        return nil
+    }
+
     func removeForwardedShortcut(_ value: Shortcut) {
-        forwardedShortcuts.removeAll { $0.sameKeys(as: value) }
+        forwardedShortcuts.removeAll { !$0.isPreset && $0.shortcut.sameKeys(as: value) }
         saveForwardedShortcuts()
     }
 
     private func saveForwardedShortcuts() {
-        preferences.set(try? JSONEncoder().encode(forwardedShortcuts), forKey: "forwardedShortcuts")
+        preferences.set(try? JSONEncoder().encode(forwardedShortcuts), forKey: ForwardedShortcut.preferenceKey)
     }
 
     func selectPort(_ path: String) {
@@ -324,10 +345,16 @@ final class BridgeController: NSObject, ObservableObject, NSApplicationDelegate,
     }
 
     func confirmInstall(_ board: USBPorts.Device) {
-        let upgrading = status != nil
-        guard !busyForAppUpdate, !appUpdates.relaunching, !upgrading || board == upgradeBoard else { return }
+        let connected = status != nil
+        guard !busyForAppUpdate, !appUpdates.relaunching, !connected || board == upgradeBoard else { return }
         let alert = NSAlert()
-        alert.messageText = upgrading ? "将桥接板升级到固件版本 \(bundledRevision ?? 0)？" : "安装 RHID 固件？"
+        if let current = status?.firmwareRevision, let revision = bundledRevision {
+            alert.messageText = "将桥接板固件从版本 \(current) 升级到 \(revision)？"
+        } else if connected, let revision = bundledRevision {
+            alert.messageText = "在桥接板上安装内置固件版本 \(revision)？"
+        } else {
+            alert.messageText = "安装 RHID 固件？"
+        }
         alert.informativeText = "请确认 \(board.path) 连接的是 Seeed Studio XIAO ESP32S3。安装将覆盖这块板上的程序。"
         alert.addButton(withTitle: "安装固件")
         alert.addButton(withTitle: "取消")
@@ -335,7 +362,7 @@ final class BridgeController: NSObject, ObservableObject, NSApplicationDelegate,
             guard answer == .alertFirstButtonReturn, let self else { return }
             let devices = USBPorts.discover()
             let selected = self.chosenPort.isEmpty ? (devices.count == 1 ? devices.first?.path : nil) : self.chosenPort
-            let eligible = upgrading ? self.upgradeBoard == board : self.status == nil
+            let eligible = connected ? self.upgradeBoard == board : self.status == nil
             guard !self.installing, self.target == nil, !self.appUpdates.relaunching, eligible, selected == board.path, devices.contains(board) else {
                 self.message = "设备连接已变化，请重新选择要安装的桥接板。"
                 return
