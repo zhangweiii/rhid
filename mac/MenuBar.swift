@@ -21,6 +21,7 @@ final class MenuBar: NSObject, NSMenuDelegate {
         let appMenu = NSMenu()
         app.submenu = appMenu
         add(appMenu, "RHID 设置…", #selector(settings), key: ",")
+        add(appMenu, "检查更新…", #selector(checkUpdates))
         appMenu.addItem(.separator())
         add(appMenu, "退出 RHID", #selector(quit), key: "q")
         let edit = NSMenuItem(title: "编辑", action: nil, keyEquivalent: "")
@@ -63,6 +64,7 @@ final class MenuBar: NSObject, NSMenuDelegate {
         menu.addItem(.separator())
         add(menu, "设备窗口", #selector(devices))
         add(menu, "设置…", #selector(settings))
+        add(menu, "检查更新…", #selector(checkUpdates)).isEnabled = !controller.busyForAppUpdate
         menu.addItem(.separator())
         add(menu, "退出 RHID", #selector(quit))
     }
@@ -88,5 +90,6 @@ final class MenuBar: NSObject, NSMenuDelegate {
     @objc private func stop() { controller.stop() }
     @objc private func devices() { controller.show(.devices) }
     @objc private func settings() { controller.show(.settings) }
+    @objc private func checkUpdates() { controller.appUpdates.check() }
     @objc private func quit() { NSApp.terminate(nil) }
 }

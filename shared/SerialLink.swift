@@ -20,6 +20,8 @@ struct BridgePeer: Equatable {
 }
 
 struct BridgeStatus: Equatable {
+    var firmwareRevision: UInt32?
+    func offersFirmware(_ bundled: UInt32) -> Bool { firmwareRevision.map { $0 < bundled } ?? true }
     var peers: [BridgePeer]
     let activeToken: UInt32?
     let legacy: Bool
@@ -65,6 +67,7 @@ final class SerialLink {
     private var incoming = [UInt8]()
     private var discardLine = false
     private var sawMultiDeviceStatus = false
+    private var revision: UInt32?
     private var names: [UInt32: String] = [:]
 
     func needsName(_ token: UInt32) -> Bool { names[token] == nil }
@@ -114,7 +117,11 @@ final class SerialLink {
                     if !discardLine {
                         let line = String(decoding: incoming, as: UTF8.self)
                         if line.hasPrefix("RHIDN ") { readName(line) }
-                        if let status = BridgeStatus(line) {
+                        if line.hasPrefix("RHIDV "), let value = UInt32(line.dropFirst(6)), value > 0 {
+                            revision = value
+                        }
+                        if var status = BridgeStatus(line) {
+                            status.firmwareRevision = revision
                             if !status.legacy { sawMultiDeviceStatus = true }
                             if !status.legacy || !sawMultiDeviceStatus {
                                 names = names.filter { id, _ in status.peers.contains { $0.token == id } }

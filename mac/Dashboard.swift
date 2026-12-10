@@ -84,6 +84,18 @@ struct Dashboard: View {
             }.padding(.horizontal, 18).frame(height: 79)
             .background(LinearGradient(colors: [rail, Color(red: 0.13, green: 0.29, blue: 0.25)],
                                        startPoint: .leading, endPoint: .trailing), in: RoundedRectangle(cornerRadius: 13))
+            if let board = controller.upgradeBoard, let revision = controller.bundledRevision {
+                HStack {
+                    Text(controller.status?.firmwareRevision.map { "桥接板固件可从版本 \($0) 升级到 \(revision)" }
+                         ?? "当前固件版本未知，可升级到版本 \(revision)")
+                    Spacer()
+                    if controller.ports.count > 1 && controller.chosenPort.isEmpty {
+                        Button("选择桥接板") { controller.show(.settings) }
+                    } else {
+                        Button("升级固件") { controller.confirmInstall(board) }.disabled(controller.busyForAppUpdate)
+                    }
+                }.font(.callout).padding(.top, 12)
+            }
             HStack {
                 Text("已连接的设备").font(.headline)
                 Spacer()
@@ -143,10 +155,13 @@ struct Dashboard: View {
                 }
             } else {
                 VStack(spacing: 10) {
-                    Image(systemName: "antenna.radiowaves.left.and.right").font(.system(size: 26)).foregroundStyle(.secondary)
-                    Text(controller.status == nil ? "等待 XIAO 连接到 Mac" : "还没有连接的设备").font(.headline)
-                    Text(controller.status == nil ? controller.connectionNote : "在要控制的设备上打开蓝牙设置，点选「XIAO RHID」。")
-                        .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    if controller.status == nil {
+                        FirmwarePanel(controller: controller)
+                    } else {
+                        Image(systemName: "antenna.radiowaves.left.and.right").font(.system(size: 26)).foregroundStyle(.secondary)
+                        Text("还没有连接的设备").font(.headline)
+                        Text("在要控制的设备上打开蓝牙设置，点选「XIAO RHID」。").font(.callout).foregroundStyle(.secondary)
+                    }
                 }.frame(maxWidth: .infinity, minHeight: 135)
                 .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 11))
             }
@@ -157,14 +172,52 @@ struct Dashboard: View {
                 Image(systemName: "keyboard")
                 Text(controller.shortcutActive ? "\(controller.shortcut.label) 后按设备编号，长按查看列表" : "在设置中重新录制快捷键")
                 Spacer()
-                Text("Esc  回到 Mac")
+                Text("\(controller.exitShortcut.label)  回到 Mac")
             }.foregroundStyle(.secondary).font(.caption)
         }.padding(.horizontal, 25).padding(.top, 20).padding(.bottom, 15)
     }
 }
 
+private struct FirmwarePanel: View {
+    @ObservedObject var controller: BridgeController
+
+    var body: some View {
+        switch controller.installation {
+        case .idle:
+            Text(controller.connectionNote).font(.headline)
+            if controller.ports.count > 1 && controller.chosenPort.isEmpty {
+                Button("选择 USB 桥接板") { controller.show(.settings) }
+            } else {
+                Text("使用支持数据传输的 USB 线连接 XIAO ESP32S3。若找不到串口，按住 BOOT 重新插线后松开。")
+                    .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            }
+        case let .available(board):
+            Text("尚未收到 RHID 固件响应").font(.headline)
+            Text(board.path).font(.caption.monospaced())
+            Button("安装 RHID 固件") { controller.confirmInstall(board) }.buttonStyle(.borderedProminent)
+        case let .writing(note):
+            ProgressView().controlSize(.small)
+            Text(note)
+            Text("请保持 USB 连接。").font(.caption)
+        case .restarting:
+            ProgressView().controlSize(.small)
+            Text("已完成写入，正在等待桥接板重启…")
+        case let .failed(board, note):
+            Text(note).font(.callout).multilineTextAlignment(.center).textSelection(.enabled)
+            Button("重试安装") { controller.confirmInstall(board) }.disabled(!controller.ports.contains(board.path))
+            Button("选择 USB 桥接板") { controller.show(.settings) }
+        }
+    }
+}
+
+private enum ControlKeyEditor: String, Identifiable {
+    case exit, forward
+    var id: Self { self }
+}
+
 private struct SettingsPanel: View {
     @ObservedObject var controller: BridgeController
+    @State private var editor: ControlKeyEditor?
 
     var body: some View {
         ScrollView {
@@ -185,17 +238,59 @@ private struct SettingsPanel: View {
                         .font(.caption).foregroundStyle(.secondary)
                     if !controller.shortcutNote.isEmpty { Text(controller.shortcutNote).font(.caption).foregroundStyle(.secondary) }
                 }
+                section("控制中的按键", "keyboard") {
+                    HStack {
+                        Text("回到 Mac")
+                        Spacer()
+                        Text(controller.exitShortcut.label)
+                        Button("更改") { editor = .exit }
+                    }
+                    Divider()
+                    HStack {
+                        Text("发给被控设备的组合键")
+                        Spacer()
+                        Button("添加组合键") { editor = .forward }
+                    }
+                    ForEach(controller.forwardedShortcuts, id: \.label) { binding in
+                        HStack {
+                            Text(binding.label)
+                            Spacer()
+                            Button("移除") { controller.removeForwardedShortcut(binding) }
+                        }
+                    }
+                    Text("控制期间优先转发列出的组合，例如 ⌘Tab。自定义控制键需在系统设置中允许 RHID 使用辅助功能。")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Button("设置辅助功能权限") {
+                        let prompt = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
+                        _ = AXIsProcessTrustedWithOptions([prompt: true] as CFDictionary)
+                    }
+                }
                 section("USB 桥接板", "cable.connector") {
                     Picker("串口", selection: Binding(get: { controller.chosenPort }, set: controller.selectPort)) {
                         Text("自动识别").tag("")
                         ForEach(Array(Set(controller.ports + [controller.chosenPort]).subtracting([""])).sorted(), id: \.self) {
                             Text($0).tag($0)
                         }
-                    }
+                    }.disabled(controller.installing)
                     Text(controller.currentPort.isEmpty ? controller.connectionNote : controller.currentPort)
                         .font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
+                    if let status = controller.status {
+                        Text(status.firmwareRevision.map { "板上固件版本 \($0)" } ?? "板上固件版本未知")
+                    }
+                }
+                section("App 更新", "arrow.triangle.2.circlepath") {
+                    HStack {
+                        Toggle("自动检查更新", isOn: Binding(get: { controller.appUpdates.automaticallyChecks }, set: {
+                            controller.objectWillChange.send()
+                            controller.appUpdates.automaticallyChecks = $0
+                        }))
+                        Spacer()
+                        Button("检查更新…") { controller.appUpdates.check() }.disabled(controller.busyForAppUpdate)
+                    }
                 }
             }.padding(25).frame(maxWidth: .infinity, alignment: .leading)
+        }.sheet(item: $editor) { kind in
+            ShortcutEditor(controller: controller, kind: kind)
         }
     }
 
@@ -207,5 +302,50 @@ private struct SettingsPanel: View {
         }.padding(15).frame(maxWidth: .infinity, alignment: .leading)
         .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 11))
         .overlay(RoundedRectangle(cornerRadius: 11).stroke(Color.primary.opacity(0.08)))
+    }
+}
+
+private struct ShortcutEditor: View {
+    @ObservedObject var controller: BridgeController
+    let kind: ControlKeyEditor
+    @Environment(\.dismiss) private var dismiss
+    @State private var draft: Shortcut
+    @State private var error = ""
+
+    init(controller: BridgeController, kind: ControlKeyEditor) {
+        self.controller = controller
+        self.kind = kind
+        _draft = State(initialValue: kind == .exit ? controller.exitShortcut : .commandTab)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text(kind == .exit ? "退出控制的按键" : "转发组合键").font(.headline)
+            HStack {
+                ForEach(Shortcut.modifierChoices, id: \.0) { mask, symbol in
+                    Toggle(symbol, isOn: Binding(get: { draft.modifiers & UInt32(mask) != 0 }, set: { on in
+                        if on { draft.modifiers |= UInt32(mask) } else { draft.modifiers &= ~UInt32(mask) }
+                    })).toggleStyle(.button)
+                }
+                Picker("主键", selection: Binding(get: { draft.code }, set: { code in
+                    if let key = Shortcut.keyChoices.first(where: { $0.0 == code }) {
+                        draft.code = code
+                        draft.key = key.1
+                    }
+                })) {
+                    ForEach(Shortcut.keyChoices, id: \.0) { code, name in Text(name).tag(code) }
+                }
+            }
+            if !error.isEmpty { Text(error).foregroundStyle(.red).font(.callout) }
+            HStack {
+                Text(draft.label).font(.body.monospaced())
+                Spacer()
+                Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("保存") {
+                    if let reason = controller.saveControlShortcut(draft, forExit: kind == .exit) { error = reason }
+                    else { dismiss() }
+                }.keyboardShortcut(.defaultAction)
+            }
+        }.padding(22).frame(width: 385)
     }
 }

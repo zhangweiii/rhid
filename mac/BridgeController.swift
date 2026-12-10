@@ -14,6 +14,17 @@ final class BridgeController: NSObject, ObservableObject, NSApplicationDelegate,
     private let explicitPort: String?
     private var inputCapture: (any InputCapture)?
     private var timer: Timer?
+    private var connectedUSB: USBPorts.Device?
+    @Published private(set) var installation = FirmwareInstallation.idle
+    let bundledRevision: UInt32? = Bundle.main.url(forResource: "revision", withExtension: "txt", subdirectory: "Firmware")
+        .flatMap { try? String(contentsOf: $0, encoding: .utf8) }
+        .flatMap { UInt32($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+    lazy var appUpdates = AppUpdates { [weak self] in self?.busyForAppUpdate ?? true }
+    var busyForAppUpdate: Bool { target != nil || installing || window.attachedSheet != nil }
+    var upgradeBoard: USBPorts.Device? {
+        guard let status, let bundledRevision, status.offersFirmware(bundledRevision) else { return nil }
+        return connectedUSB
+    }
     private var nextScan = 0.0, nextPing = 0.0, lastReply = -Double.infinity
     private var started = 0.0
     private var nameQueries = [UInt32: Double]()
@@ -39,6 +50,8 @@ final class BridgeController: NSObject, ObservableObject, NSApplicationDelegate,
     @Published private(set) var disconnecting = [UInt32: Double]()
     @Published private(set) var aliases: [String: String]
     @Published private(set) var shortcut: Shortcut
+    @Published private(set) var exitShortcut: Shortcut
+    @Published private(set) var forwardedShortcuts: [Shortcut]
     @Published private(set) var shortcutActive = false
     @Published private(set) var recording = false
     @Published private(set) var shortcutNote = ""
@@ -52,6 +65,8 @@ final class BridgeController: NSObject, ObservableObject, NSApplicationDelegate,
         chosenPort = path ?? preferences.string(forKey: "usbPort") ?? ""
         aliases = preferences.dictionary(forKey: "deviceAliases") as? [String: String] ?? [:]
         shortcut = Shortcut.saved(in: preferences)
+        exitShortcut = preferences.data(forKey: "exitShortcut").flatMap { try? JSONDecoder().decode(Shortcut.self, from: $0) } ?? .escape
+        forwardedShortcuts = preferences.data(forKey: "forwardedShortcuts").flatMap { try? JSONDecoder().decode([Shortcut].self, from: $0) } ?? []
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -67,16 +82,22 @@ final class BridgeController: NSObject, ObservableObject, NSApplicationDelegate,
         window.contentView = NSHostingView(rootView: Dashboard(controller: self))
         window.center()
         menuBar = MenuBar(self)
+        appUpdates.start()
         hotKey.action = { [weak self] stroke in self?.handleShortcut(stroke) }
         shortcutActive = hotKey.install(shortcut)
         if !shortcutActive { shortcutNote = "快捷键已被占用，可录制其他组合。" }
         inputCapture = MacInputCapture(
             acceptsEvents: { [weak self] in
                 guard let self else { return false }
-                return (self.window.isKeyWindow || self.captureWindow.isKeyWindow) && self.window.attachedSheet == nil
+                return NSApp.isActive && (self.window.isKeyWindow || self.captureWindow.isKeyWindow) && self.window.attachedSheet == nil
             },
             handleWindowEvent: { [weak self] event in self?.handleWindowEvent(event) ?? false },
-            ignoredModifiers: { [weak self] in self?.heldShortcutFlags ?? [] }
+            ignoredModifiers: { [weak self] in self?.heldShortcutFlags ?? [] },
+            bindings: { [weak self] in (self?.exitShortcut ?? .escape, self?.forwardedShortcuts ?? []) },
+            endControl: { [weak self] note in
+                self?.stop()
+                if let note { self?.show(.devices); self?.message = note }
+            }
         )
         let clock = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in self?.tick() }
         timer = clock
@@ -197,6 +218,10 @@ final class BridgeController: NSObject, ObservableObject, NSApplicationDelegate,
 
     func applyShortcut(_ value: Shortcut) {
         recording = false
+        guard !exitShortcut.sameKeys(as: value), !forwardedShortcuts.contains(where: { $0.sameKeys(as: value) }) else {
+            shortcutNote = "这个组合已用于退出控制或转发。"
+            return
+        }
         guard hotKey.install(value) else { shortcutNote = shortcutActive ? "组合已被占用，原快捷键仍保留。" : "组合已被占用，请换一个。"; return }
         shortcutActive = true
         shortcut = value
@@ -204,7 +229,33 @@ final class BridgeController: NSObject, ObservableObject, NSApplicationDelegate,
         shortcutNote = ""
     }
 
+    func saveControlShortcut(_ value: Shortcut, forExit: Bool) -> String? {
+        if shortcut.sameKeys(as: value) { return "这个组合已用于选择设备。" }
+        if forwardedShortcuts.contains(where: { $0.sameKeys(as: value) }) { return "这个组合已在转发列表中。" }
+        if forExit {
+            exitShortcut = value
+            preferences.set(try? JSONEncoder().encode(value), forKey: "exitShortcut")
+        } else {
+            if value.modifiers == 0 { return "请至少选择一个修饰键。" }
+            if exitShortcut.sameKeys(as: value) { return "这个组合已用于退出控制。" }
+            forwardedShortcuts.append(value)
+            saveForwardedShortcuts()
+        }
+        return nil
+    }
+
+    func removeForwardedShortcut(_ value: Shortcut) {
+        forwardedShortcuts.removeAll { $0.sameKeys(as: value) }
+        saveForwardedShortcuts()
+    }
+
+    private func saveForwardedShortcuts() {
+        preferences.set(try? JSONEncoder().encode(forwardedShortcuts), forKey: "forwardedShortcuts")
+    }
+
     func selectPort(_ path: String) {
+        guard !installing else { return }
+        installation = .idle
         chosenPort = path
         preferences.set(path, forKey: "usbPort")
         resetLink("正在连接桥接板…")
@@ -213,25 +264,50 @@ final class BridgeController: NSObject, ObservableObject, NSApplicationDelegate,
 
     private func scan() {
         let found = USBPorts.discover()
-        if ports != found { ports = found }
+        let paths = found.map(\.path)
+        if ports != paths { ports = paths }
+        let selected: String?
+        if case let .restarting(board, _) = installation {
+            selected = found.first { board.sameConnection(as: $0) }?.path
+        } else {
+            selected = chosenPort.isEmpty ? (paths.count == 1 ? paths.first : nil) : chosenPort
+            if case let .available(board) = installation, !found.contains(board) || selected != board.path {
+                installation = .idle
+            }
+            if case let .failed(board, reason) = installation, let next = found.first(where: { $0.path == selected }), next != board {
+                installation = next.sameConnection(as: board) ? .failed(next, reason) : .idle
+            }
+        }
         guard port == nil else { return }
-        let selected = chosenPort.isEmpty ? (found.count == 1 ? found.first : nil) : chosenPort
-        guard let selected, selected == explicitPort || found.contains(selected) else {
+        guard let selected, selected == explicitPort || paths.contains(selected) else {
             connectionNote = found.count > 1 ? "请在设置中选择 USB 串口" : "等待 XIAO 通过 USB 连接"
             return
         }
         do {
             port = try SerialLink(path: selected)
+            connectedUSB = found.first { $0.path == selected }
             currentPort = selected
             connectionNote = "正在等待固件响应"
             lastReply = uptime
             nextPing = 0
-        } catch { connectionNote = error.localizedDescription }
+        } catch {
+            connectionNote = error.localizedDescription
+        }
+    }
+
+    private func offerInstallationForSilentBoard() {
+        guard let board = connectedUSB else { return }
+        switch installation {
+        case .idle: installation = .available(board)
+        case let .failed(previous, _) where previous != board: installation = .available(board)
+        default: break
+        }
     }
 
     private func resetLink(_ reason: String) {
         stop()
         port = nil
+        connectedUSB = nil
         status = nil
         currentPort = ""
         nameQueries.removeAll()
@@ -240,8 +316,55 @@ final class BridgeController: NSObject, ObservableObject, NSApplicationDelegate,
         nextScan = uptime + 2
     }
 
+    var installing: Bool {
+        switch installation {
+        case .writing, .restarting: return true
+        default: return false
+        }
+    }
+
+    func confirmInstall(_ board: USBPorts.Device) {
+        let upgrading = status != nil
+        guard !busyForAppUpdate, !appUpdates.relaunching, !upgrading || board == upgradeBoard else { return }
+        let alert = NSAlert()
+        alert.messageText = upgrading ? "将桥接板升级到固件版本 \(bundledRevision ?? 0)？" : "安装 RHID 固件？"
+        alert.informativeText = "请确认 \(board.path) 连接的是 Seeed Studio XIAO ESP32S3。安装将覆盖这块板上的程序。"
+        alert.addButton(withTitle: "安装固件")
+        alert.addButton(withTitle: "取消")
+        alert.beginSheetModal(for: window) { [weak self] answer in
+            guard answer == .alertFirstButtonReturn, let self else { return }
+            let devices = USBPorts.discover()
+            let selected = self.chosenPort.isEmpty ? (devices.count == 1 ? devices.first?.path : nil) : self.chosenPort
+            let eligible = upgrading ? self.upgradeBoard == board : self.status == nil
+            guard !self.installing, self.target == nil, !self.appUpdates.relaunching, eligible, selected == board.path, devices.contains(board) else {
+                self.message = "设备连接已变化，请重新选择要安装的桥接板。"
+                return
+            }
+            self.resetLink("正在安装 RHID 固件")
+            self.message = ""
+            self.installation = .writing("正在连接烧录器并检查芯片…")
+            DispatchQueue.global(qos: .userInitiated).async {
+                do {
+                    try FirmwareInstaller.write(to: board.path) { note in
+                        DispatchQueue.main.async { self.installation = .writing(note) }
+                    }
+                    DispatchQueue.main.async {
+                        self.installation = .restarting(board, deadline: self.uptime + 18)
+                        self.nextScan = 0
+                    }
+                } catch {
+                    DispatchQueue.main.async {
+                        self.installation = .failed(board, error.localizedDescription)
+                        self.nextScan = 0
+                    }
+                }
+            }
+        }
+    }
+
     func choose(_ peer: BridgePeer, direct: Bool = false, numberKey: UInt16? = nil) {
-        guard let status, let port, status.peers.contains(where: { $0.token == peer.token && $0.mask != 0 }),
+        guard !appUpdates.relaunching, !installing, window.attachedSheet == nil,
+              let status, let port, status.peers.contains(where: { $0.token == peer.token && $0.mask != 0 }),
               disconnecting[peer.token] == nil, uptime - lastReply < 1 else { return }
         if direct || shortcutView == .picker {
             releaseTarget()
@@ -275,6 +398,7 @@ final class BridgeController: NSObject, ObservableObject, NSApplicationDelegate,
             capturing = true
         } catch {
             stop()
+            show(.devices)
             message = error.localizedDescription
         }
     }
@@ -299,10 +423,13 @@ final class BridgeController: NSObject, ObservableObject, NSApplicationDelegate,
     // 窗口快捷键先消费对应事件，其余输入交给当前捕获会话。
     private func handleWindowEvent(_ event: NSEvent) -> Bool {
         let isKey = event.type == .keyDown || event.type == .keyUp
-        if isKey && event.keyCode == 53 && event.type == .keyDown &&
-            (shortcutView != .none || sequence.phase != .idle || target != nil) {
-            stop()
-            return true
+        if event.type == .keyDown {
+            let exitsControl = target != nil && exitShortcut.matches(event, ignoring: heldShortcutFlags)
+            let closesPicker = (shortcutView == .picker || sequence.phase != .idle) && event.keyCode == 53
+            if exitsControl || closesPicker {
+                stop()
+                return true
+            }
         }
         if shortcutView == .capture {
             heldShortcutFlags.formIntersection(event.modifierFlags)
@@ -337,6 +464,11 @@ final class BridgeController: NSObject, ObservableObject, NSApplicationDelegate,
 
     private func tick() {
         let now = uptime
+        appUpdates.resumeIfIdle()
+        if case .writing = installation { return }
+        if case let .restarting(board, deadline) = installation, now > deadline {
+            installation = .failed(board, "固件已写入，尚未收到 RHID 响应。请按一下 RESET 并检查 USB 连接。")
+        }
         if sequence.phase != .idle {
             let showPicker = sequence.advance(to: now)
             if sequence.phase == .idle { hotKey.stopListeningForNumber() }
@@ -350,9 +482,21 @@ final class BridgeController: NSObject, ObservableObject, NSApplicationDelegate,
         do {
             for reply in try port.readStatus() {
                 lastReply = now
+                var installNote = ""
+                if case let .restarting(board, _) = installation {
+                    installNote = bundledRevision != nil && reply.firmwareRevision == bundledRevision
+                        ? "固件安装完成，可在目标设备的蓝牙设置中配对 XIAO RHID。"
+                        : "桥接板已连接，但返回的固件版本与本次写入的版本不符。"
+                    if let usb = connectedUSB, board.sameConnection(as: usb), chosenPort == board.path, chosenPort != usb.path {
+                        chosenPort = usb.path
+                        preferences.set(chosenPort, forKey: "usbPort")
+                    }
+                }
+                if case let .failed(_, reason) = installation { installNote = reason }
+                if installation != .idle { installation = .idle }
                 if status != reply {
                     status = reply
-                    message = ""
+                    message = installNote
                     connectionNote = "USB 已连接"
                     nameQueries = nameQueries.filter { id, _ in reply.peers.contains { $0.token == id } }
                     disconnecting = disconnecting.filter { id, _ in reply.peers.contains { $0.token == id } }
@@ -369,7 +513,11 @@ final class BridgeController: NSObject, ObservableObject, NSApplicationDelegate,
             }
             if target != nil && !capturing && now - started > 1 { stop() }
             if now - lastReply > 1, status != nil { stop(); status = nil; connectionNote = "等待固件响应" }
-            if now - lastReply > 4 { resetLink("桥接板暂时无响应，正在重连"); return }
+            if now - lastReply > 4 {
+                offerInstallationForSilentBoard()
+                resetLink("桥接板暂时无响应，正在重连")
+                return
+            }
             if now >= nextPing {
                 try port.send(capturing ? "P" : "?")
                 nextPing = now + 0.25
@@ -381,7 +529,10 @@ final class BridgeController: NSObject, ObservableObject, NSApplicationDelegate,
                 }
             }
             if capturing, let report = reports.takeMouseReport() { try port.sendReport("M", report) }
-        } catch { resetLink(error.localizedDescription) }
+        } catch {
+            if status == nil { offerInstallationForSilentBoard() }
+            resetLink(error.localizedDescription)
+        }
     }
 
     private func forward(_ input: CapturedInput) {
@@ -401,5 +552,15 @@ final class BridgeController: NSObject, ObservableObject, NSApplicationDelegate,
         stop()
         timer?.invalidate()
         inputCapture = nil
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if appUpdates.relaunching && busyForAppUpdate { return .terminateCancel }
+        if case .writing = installation {
+            show(.devices)
+            message = "正在写入固件，请在安装结束后退出。"
+            return .terminateCancel
+        }
+        return .terminateNow
     }
 }

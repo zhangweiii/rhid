@@ -26,6 +26,26 @@ guard case .key(.down(14), modifiers: 0)? = selected else { fatalError("启动�
 let modified = MacInputCapture.input(from: key([.control, .shift]))
 guard case .key(.down(14), modifiers: 3)? = modified else { fatalError("macOS 修饰键需要转换为 HID 位图") }
 
+func stroke(_ code: Int, _ flags: NSEvent.ModifierFlags = [], _ type: NSEvent.EventType = .keyDown,
+            repeat repeating: Bool = false) -> NSEvent {
+    NSEvent.keyEvent(with: type, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0,
+                     context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: repeating,
+                     keyCode: UInt16(code))!
+}
+let customExit = Shortcut(code: UInt32(kVK_Escape), modifiers: UInt32(controlKey | shiftKey), key: "Esc")
+var routing = ShortcutRouter(exit: customExit, forwarded: [.commandTab])
+expect(routing.route(stroke(kVK_Tab, [.command]), ignoring: []) == .forward, "接管配置的 ⌘Tab")
+expect(routing.route(stroke(kVK_Tab, [.command], repeat: true), ignoring: []) == .consume, "持续按住组合键不重复发送按下")
+expect(routing.route(stroke(kVK_Tab, [], .keyUp), ignoring: []) == .forward, "先松开修饰键仍发送主键释放")
+expect(routing.route(stroke(kVK_Tab, [], .keyUp), ignoring: []) == .pass, "已释放的主键不会被重复拦截")
+expect(routing.route(stroke(kVK_Tab, [.command, .shift]), ignoring: []) == .pass, "未配置的组合沿用原来的路径")
+expect(routing.route(stroke(kVK_Escape), ignoring: []) == .pass, "改绑后普通 Esc 可以发送到被控端")
+expect(routing.route(stroke(kVK_Escape, [.control, .shift]), ignoring: []) == .exit, "配置的组合可退出控制")
+expect(routing.route(stroke(kVK_Tab, [.command, .control]), ignoring: [.control]) == .forward, "忽略启动控制时残留的修饰键")
+guard case .key(.down(43), modifiers: 8)? = MacInputCapture.input(from: stroke(kVK_Tab, [.command])) else {
+    fatalError("被拦截的 ⌘Tab 应转换为被控端的 GUI + Tab")
+}
+
 let tokens = (1...4).map { "\($0)/\(10 + $0)/3/02:00:00:00:00:0\($0)" }.joined(separator: " ")
 expect(BridgeStatus("RHID2 13 \(tokens)")?.peers.count == 4, "解析四台并发设备")
 expect(BridgeStatus("RHID2 0 \(tokens)")?.isAtCapacity == true, "全部连接位占用时显示配对提示")

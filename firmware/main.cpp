@@ -2,6 +2,7 @@
 #include <NimBLEDevice.h>
 #include <NimBLEHIDDevice.h>
 #include <atomic>
+#include "version.h"
 #include "nimble/porting/nimble/include/nimble/nimble_port.h"
 
 // 两个独立的 HID 报告。BLE 的 Report Reference 携带 ID，数据本身不带 ID。
@@ -188,7 +189,7 @@ static Peer* singlePeer() {
 }
 
 static void status() {
-    replySize = snprintf(reply, sizeof(reply), "RHID2 %lu", (unsigned long)(active ? active->token : 0));
+    replySize = snprintf(reply, sizeof(reply), "RHIDV " RHID_FIRMWARE_REVISION "\nRHID2 %lu", (unsigned long)(active ? active->token : 0));
     for (size_t i = 0; i < CONFIG_BT_NIMBLE_MAX_CONNECTIONS; ++i) {
         const auto& p = peers[i];
         if (p.token) {

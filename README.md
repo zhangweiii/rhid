@@ -6,14 +6,25 @@
 
 ## 下载
 
-在 [GitHub Releases](https://github.com/zhangweiii/rhid/releases) 下载同一版本的两个包：
+从 [GitHub Releases](https://github.com/zhangweiii/rhid/releases) 下载包含「App 内烧录」功能的 **RHID-macOS.zip**。支持 Apple 芯片和 Intel Mac，最低 macOS 13。解压后打开 RHID。当前使用本地签名，未经 Apple 公证。
 
-- **RHID-macOS.zip** 包含适用于 Apple 芯片和 Intel Mac 的应用，最低 macOS 13。解压后打开 RHID。当前下载包仅使用本地签名，未经 Apple 公证。
-- **RHID-XIAO-ESP32S3.zip** 包含首次刷写板子所需的固件和分区文件。关闭 RHID，解压后按包内的 `README.txt` 刷写，再打开应用配对。
+1. 用支持数据传输的 USB 线连接 **Seeed Studio XIAO ESP32S3**。如果插有多块板，在「设置 → USB 桥接板」选定目标串口。
+2. 已安装 RHID 固件的板子会自动连接。首次安装时，等设备页出现「安装 RHID 固件」，核对板型和串口后确认。写入会覆盖板上的原程序。固件和烧录工具都随 App 提供，全程可断网，Mac 无需安装 Python 或 PlatformIO。
+3. 保持 USB 连接。看到「USB 已连接」后，在目标手机或电脑的蓝牙设置中配对 **XIAO RHID**，再在 Mac 上点「开始控制」。若无法识别串口，按住 BOOT 重新插线，松开后重试；若写入完成后仍等待重启，按一下 RESET。
 
-下载页附有 `SHA256SUMS.txt`，可在同一目录执行 `shasum -a 256 -c SHA256SUMS.txt` 核对两个压缩包。
+**RHID-XIAO-ESP32S3.zip** 是供手动烧录使用的独立固件包。旧版 v0.1.0 的 Mac App 需配合该包，按包内 `README.txt` 刷写。
 
-## 准备
+下载页附有 `SHA256SUMS.txt`，可用 `shasum -a 256 RHID-macOS.zip` 与清单中的同名条目核对。
+
+### 更新
+
+从 0.3.0 beta 起，RHID 默认每天自动检查一次 Mac App 更新，也可以在菜单栏点「检查更新…」，或在「设置 → App 更新」关闭自动检查。Sparkle 验证更新清单和下载包的签名，再由用户选择安装并重启。控制设备和烧录期间会推迟更新提示和重启。0.2.0 及更早版本需要先手动安装一次带更新器的 App。
+
+如要参加测试，请在 Releases 中选择标有 **Pre-release** 的版本并下载 `RHID-macOS.zip`。测试版使用独立的 Beta 更新清单；要切回正式版时，下载 Latest 标记的正式包并替换 App。
+
+固件和烧录工具随 App 提供。插入桥接板后，设备页会提示可用的固件升级；旧板显示「当前固件版本未知」，仍可正常控制。确认升级后通过 USB 写入，并在板子重启后核对实际版本。板子与内置固件版本相同或更新时，可直接使用。更新服务暂时不可达时，USB 控制和固件安装仍可离线使用。
+
+## 源码构建准备
 
 - 一台 Mac、Xcode 命令行工具和一根支持数据传输的 USB-C 线。桌面应用的最低部署目标为 macOS 13；构建需要支持 Swift 5.9 或更新版本的工具链。
 - 一块 Seeed Studio XIAO ESP32S3，以及支持蓝牙 HID 的目标设备。
@@ -21,20 +32,20 @@
 
 ## 从源码运行
 
-在仓库根目录执行：
-
-```sh
-make app
-open .build/RHID.app
-```
-
-RHID 会自动识别单块受支持的 USB 桥接板。连接多块板时，在「设置 → USB 桥接板」选择串口。构建生成的 App 可以复制到「应用程序」文件夹。
-
-首次使用需要给板子安装固件。上传会覆盖现有程序，先保存需要保留的固件。关闭已打开的 RHID（菜单栏 → 退出 RHID）以释放串口。以下命令使用项目内的 Python 虚拟环境。
+在仓库根目录准备构建环境，再生成包含固件的 App：
 
 ```sh
 python3 -m venv .venv
 .venv/bin/python -m pip install platformio==6.1.18
+make app PIO=.venv/bin/pio
+open .build/RHID.app
+```
+
+`make app` 会编译固件、缓存校验过的 esptool 4.9.0 官方独立工具并打包。安装 PlatformIO 时如果 PyPI 连接失败，可在上面的 pip 命令末尾加 `-i https://pypi.tuna.tsinghua.edu.cn/simple` 临时使用清华镜像。构建生成的 App 可以复制到「应用程序」文件夹。
+
+如需手动编译并上传固件，可关闭 RHID（菜单栏 → 退出 RHID）以释放串口，再使用项目内的 Python 虚拟环境。
+
+```sh
 .venv/bin/pio run -e xiao
 .venv/bin/pio device list
 ```
@@ -54,7 +65,8 @@ open .build/RHID.app
 | --- | --- |
 | 快捷控制 | 按 **Ctrl + Cmd + K**，接着按设备编号，例如按 **1** 控制列表里的 1 号设备。也可以松开组合键后立即按编号。 |
 | 查看设备编号 | 按住 **Ctrl + Cmd + K** 约 **0.6 秒**会显示设备列表，再按数字或点「开始控制」。也可从菜单栏选择设备。 |
-| 回到 Mac | 按 **Esc** 停止控制或收起快捷键打开的列表，回到之前的应用。设备仍保持蓝牙连接。 |
+| 回到 Mac | 默认按 **Esc** 停止控制。在「设置 → 控制中的按键 → 回到 Mac」可选单键或组合键。换绑后，普通 Esc 可用于被控端；Esc 仍可收起设备选择列表。 |
+| 转发系统组合键 | 在「设置 → 控制中的按键 → 添加组合键」选择修饰键和主键，例如 ⌘Tab。使用自定义控制键时，请在「隐私与安全性 → 辅助功能」允许 RHID。组合键仅在前台控制期间被接管；锁屏、安全输入等系统保护界面可能限制拦截。 |
 | 区分设备 | 优先显示本机别名，其次显示设备通过蓝牙公开的名称。未提供名称时显示「蓝牙设备」和编号。通过设备行的「… → 设置别名」命名，留空恢复默认名称。 |
 | 断开或重连 | 通过设备行的「…」或菜单栏的「断开连接」结束所选设备的连接。配对记录仍保留，目标系统可能自动重连。 |
 | 关闭窗口 | 应用继续驻留菜单栏，通过菜单栏图标或全局快捷键重新打开。完全退出会释放串口。 |
@@ -74,7 +86,13 @@ make preview          # 使用虚构设备更新 README 配图
 
 关闭桌面应用后，可用 `.build/rhid-mac --status /dev/cu.usbmodemXXXX` 直接检查板子响应。旧固件仍支持其原有的转发功能，读取远端蓝牙名称需要新的固件。
 
-维护者推送形如 `v0.1.0` 的版本标签后，GitHub Actions 会运行测试，构建 Mac 通用应用和 XIAO 固件，上传全部附件后公开 Release。下载包中的应用版本自动取自标签。
+维护者推送 `vX.Y.Z-beta.N` 标签会发布 GitHub Pre-release，并将签名的测试更新清单同步到 `beta-updates` 分支（N 为 1–255）。`vX.Y.Z` 标签用于正式发布。GitHub Actions 先运行测试、构建通用 App 和固件并验证签名，再公开 Release。对应版本的发布说明可放在 `docs/releases/<标签>.md`。
+
+固件版本单独维护在 `firmware/version.h` 中。发布有变化的固件时递增该数字，仅更新桌面 App 时沿用原值。打包脚本会核对实际固件镜像里的版本。
+
+Mac 更新使用 Sparkle 2.10.1。发布任务通过仓库 Secret `SPARKLE_PRIVATE_KEY` 签发安装包和 `appcast.xml`，App 内的 `SUPublicEDKey` 验证签名。默认更新清单使用 GitHub Releases 的 latest 地址，每个包使用对应版本的固定下载地址。使用自有镜像时，可给发布任务配置 HTTPS 地址 `RHID_FEED_URL`（完整清单 URL）和 `RHID_DOWNLOAD_URL_PREFIX`（下载目录），并将签好的清单和对应安装包原样同步到该地址。
+
+本机签名使用登录钥匙串的 Sparkle 账户 `org.rhid.desktop`。维护者可使用 `generate_keys --account org.rhid.desktop -x <备份路径>` 导出到受保护的位置，再存入自己的密码管理器。GitHub Actions 的 Secret 不能下载取回。丢失所有可用副本时，需要生成新的密钥，更新 App 中的公钥，并让现有用户手动安装一次。
 
 | 位置 | 负责的内容 |
 | --- | --- |

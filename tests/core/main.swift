@@ -29,6 +29,19 @@ serial.received = ["RHID2 0 1/11/3/", "02:00:00:00:00:01\nRHIDN 11 506164\n"].ma
 let peers = try link.readStatus().last?.peers
 precondition(peers?.first?.remoteName == "Pad")
 
+func versionedStatus(_ chunks: [String]) throws -> BridgeStatus {
+    let serial = MemorySerial()
+    serial.received = chunks.map { Array($0.utf8) }
+    return try SerialLink(transport: serial).readStatus().last!
+}
+let oldBoard = try versionedStatus(["RHID1 0 0 0\n"])
+precondition(oldBoard.firmwareRevision == nil && oldBoard.offersFirmware(1))
+let currentBoard = try versionedStatus(["RHID", "V 10\nRHID2 0\nRHID1 0 0 0\n"])
+precondition(currentBoard.firmwareRevision == 10 && !currentBoard.legacy)
+precondition(!currentBoard.offersFirmware(10) && !currentBoard.offersFirmware(2) && currentBoard.offersFirmware(11))
+let unknown = try versionedStatus(["RHIDV abc\nRHID2 0\n"])
+precondition(unknown.firmwareRevision == nil)
+
 var reports = InputReports()
 func send(_ input: CapturedInput) throws { try reports.handle(input, send: link.sendReport) }
 try send(.key(.down(4), modifiers: 2))
