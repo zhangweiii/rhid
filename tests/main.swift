@@ -61,6 +61,37 @@ guard case .key(.down(43), modifiers: 8)? = MacInputCapture.input(from: stroke(k
     fatalError("被拦截的 ⌘Tab 应转换为被控端的 GUI + Tab")
 }
 
+var interrupted = ShortcutRouter(exit: .commandEscape, forwarded: [.commandTab])
+expect(interrupted.route(stroke(kVK_Tab, [.command]), ignoring: []) == .forward, "已授权时转发系统组合键")
+expect(interrupted.suspendForwarding() == [UInt16(kVK_Tab)], "系统拦截中断时应释放已发往设备的主键")
+expect(interrupted.keepOnMac(stroke(kVK_Tab, [], .keyUp), ignoring: []), "降级后不重复向设备发送释放")
+expect(interrupted.keepOnMac(stroke(kVK_Tab, [.command]), ignoring: []), "拦截不可用时将已配置的系统组合留给 Mac")
+expect(!interrupted.keepOnMac(stroke(kVK_ANSI_A), ignoring: []), "降级后普通按键仍能转发")
+
+var exitKey = Shortcut.commandEscape
+var enabled = true, attempted = 0, notices = [String]()
+let capture = MacInputCapture(acceptsEvents: { false }, handleWindowEvent: { _ in false },
+    ignoredModifiers: { [] }, bindings: { (exitKey, [ForwardedShortcut(shortcut: .commandTab, isEnabled: enabled)]) },
+    endControl: { _ in fatalError("启动可选转发失败时不应退出控制") }, shortcutNotice: { notices.append($0) },
+    createTap: { _, _, _ in attempted += 1; return nil })
+for key in [Shortcut.commandEscape, .escape] {
+    exitKey = key
+    try capture.start(keyboard: true, mouse: false) { _ in }
+    capture.stop()
+}
+expect(attempted == 2 && notices.count == 2, "可选系统转发失败仍能启动，两种窗口返回键均可用")
+enabled = false
+try capture.start(keyboard: true, mouse: false) { _ in }
+capture.stop()
+expect(attempted == 2 && notices.count == 2, "关闭开关时完全跳过系统拦截")
+exitKey = customExit
+do {
+    try capture.start(keyboard: true, mouse: false) { _ in }
+    fatalError("无法保证自定义退出键时不应开始捕获")
+} catch let error as BridgeError {
+    expect(error.message.contains("⌘Esc"), "说明可用的返回键")
+}
+
 let tokens = (1...4).map { "\($0)/\(10 + $0)/3/02:00:00:00:00:0\($0)" }.joined(separator: " ")
 expect(BridgeStatus("RHID2 13 \(tokens)")?.peers.count == 4, "解析四台并发设备")
 expect(BridgeStatus("RHID2 0 \(tokens)")?.isAtCapacity == true, "全部连接位占用时显示配对提示")

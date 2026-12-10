@@ -168,6 +168,9 @@ struct Dashboard: View {
                 .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 11))
             }
             Spacer(minLength: 8)
+            if let notice = controller.controlNotice {
+                Text(notice).font(.callout).fixedSize(horizontal: false, vertical: true)
+            }
             if !controller.message.isEmpty { Text(controller.message).font(.caption).foregroundStyle(.secondary) }
             Divider().padding(.vertical, 9)
             HStack {
@@ -265,6 +268,7 @@ private struct SettingsPanel: View {
                         }
                     }
                     if let forwardingError { Text(forwardingError).font(.caption).foregroundStyle(.red) }
+                    if let notice = controller.controlNotice { Text(notice).font(.caption) }
                     Text("开启的组合键在控制期间发给被控设备，关闭的由 Mac 处理。开启系统组合键转发需要辅助功能权限。")
                         .font(.caption).foregroundStyle(.secondary)
                     Button("设置辅助功能权限") {

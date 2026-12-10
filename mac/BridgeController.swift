@@ -47,6 +47,7 @@ final class BridgeController: NSObject, ObservableObject, NSApplicationDelegate,
     @Published private(set) var currentPort = ""
     @Published private(set) var connectionNote = "正在查找 XIAO…"
     @Published private(set) var message = ""
+    @Published private(set) var controlNotice: String?
     @Published private(set) var disconnecting = [UInt32: Double]()
     @Published private(set) var aliases: [String: String]
     @Published private(set) var shortcut: Shortcut
@@ -105,8 +106,9 @@ final class BridgeController: NSObject, ObservableObject, NSApplicationDelegate,
             bindings: { [weak self] in (self?.exitShortcut ?? .commandEscape, self?.forwardedShortcuts ?? []) },
             endControl: { [weak self] note in
                 self?.stop()
-                if let note { self?.show(.devices); self?.message = note }
-            }
+                if let note { self?.show(.devices); self?.controlNotice = note }
+            },
+            shortcutNotice: { [weak self] note in self?.controlNotice = note }
         )
         let clock = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in self?.tick() }
         timer = clock
@@ -403,6 +405,7 @@ final class BridgeController: NSObject, ObservableObject, NSApplicationDelegate,
         target = peer
         started = uptime
         message = ""
+        controlNotice = nil
         do { try port.send(status.legacy ? "A" : String(format: "A%08X", peer.token)) }
         catch { resetLink(error.localizedDescription) }
     }
@@ -426,7 +429,7 @@ final class BridgeController: NSObject, ObservableObject, NSApplicationDelegate,
         } catch {
             stop()
             show(.devices)
-            message = error.localizedDescription
+            controlNotice = error.localizedDescription
         }
     }
 
