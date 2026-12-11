@@ -300,6 +300,9 @@ static void unpair(const char* hex) {
         }
     }
     refreshBonds();
+    // NimBLE 在广播进行期间调用 ble_gap_unpair 清除含 IRK 的配对会返回 BLE_HS_EBUSY，需先暂停广播。
+    const bool wasAdvertising = NimBLEDevice::getAdvertising()->isAdvertising();
+    if (wasAdvertising) NimBLEDevice::stopAdvertising();
     bool deleted = false;
     for (int i = 0; i < bondCount; ++i) {
         if (sameAddress(bonds[i].toString(), target)) {
@@ -310,6 +313,9 @@ static void unpair(const char* hex) {
         if (peer.token && !peer.closing && sameAddress(peer.address, target)) {
             if (NimBLEDevice::getServer()->disconnect(peer.handle) || deleted) peer.closing = true;
         }
+    }
+    if (wasAdvertising && NimBLEDevice::getServer()->getConnectedCount() < CONFIG_BT_NIMBLE_MAX_CONNECTIONS) {
+        NimBLEDevice::startAdvertising();
     }
     refreshBonds();
     status();
