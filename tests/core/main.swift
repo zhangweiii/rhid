@@ -28,8 +28,27 @@ precondition(sequence.advance(to: 20.7) && !sequence.advance(to: 21), "长按只
 let serial = MemorySerial()
 let link = SerialLink(transport: serial)
 serial.received = ["RHID2 0 1/11/3/", "02:00:00:00:00:01\nRHIDN 11 506164\n"].map { Array($0.utf8) }
-let peers = try link.readStatus().last?.peers
-precondition(peers?.first?.remoteName == "Pad")
+let initial = try link.readStatus().last
+precondition(initial?.peers.first?.remoteName == "Pad")
+precondition(initial?.supportsBonds == false && initial?.bondedAddresses.isEmpty == true, "旧固件无 RHIDB 时保持兼容")
+
+serial.received = ["RHIDV 3\nRHID2 0 1/11/3/02:00:00:00:00:01\nRHIDB 02:00:00:00:00:01 02:00:", "00:00:00:02\n"].map { Array($0.utf8) }
+let withBonds = try link.readStatus().last
+precondition(withBonds?.firmwareRevision == 3 && withBonds?.supportsBonds == true)
+precondition(withBonds?.bondedAddresses == ["02:00:00:00:00:01", "02:00:00:00:00:02"])
+precondition(withBonds?.offlineBondedAddresses == ["02:00:00:00:00:02"], "已配对但未连接的设备应单独列出")
+precondition(withBonds?.isBonded("02:00:00:00:00:01") == true && withBonds?.isBonded("02:00:00:00:00:03") == false)
+precondition(withBonds?.description == "Pad（键盘和鼠标），02:00:00:00:00:02（未连接）")
+
+serial.received = ["RHID2 0\nRHIDB bad-addr\n"].map { Array($0.utf8) }
+let afterInvalidBonds = try link.readStatus().last
+precondition(afterInvalidBonds?.bondedAddresses == ["02:00:00:00:00:01", "02:00:00:00:00:02"], "忽略格式错误的 RHIDB")
+
+serial.received = ["RHID2 0\nRHIDB\n"].map { Array($0.utf8) }
+let clearedBonds = try link.readStatus().last
+precondition(clearedBonds?.supportsBonds == true && clearedBonds?.bondedAddresses.isEmpty == true, "空 RHIDB 清空配对列表")
+precondition(SerialLink.unpairCommand(for: "02:aa:bb:cc:dd:01") == "U02AABBCCDD01")
+precondition(SerialLink.unpairCommand(for: "invalid") == nil)
 
 func versionedStatus(_ chunks: [String]) throws -> BridgeStatus {
     let serial = MemorySerial()

@@ -4,14 +4,16 @@ private let accent = Color(red: 0.12, green: 0.48, blue: 0.36)
 private let mint = Color(red: 0.57, green: 0.91, blue: 0.76)
 private let rail = Color(red: 0.075, green: 0.15, blue: 0.15)
 
+private func deviceSymbol(for name: String?) -> String {
+    let lower = (name ?? "").lowercased()
+    if lower.contains("ipad") || lower.contains("tablet") || lower.contains("平板") { return "ipad" }
+    if lower.contains("iphone") || lower.contains("phone") || lower.contains("手机") { return "iphone" }
+    if lower.contains("mac") || lower.contains("laptop") { return "laptopcomputer" }
+    return "rectangle.connected.to.line.below"
+}
+
 extension BridgePeer {
-    var symbol: String {
-        let name = (remoteName ?? "").lowercased()
-        if name.contains("ipad") || name.contains("tablet") || name.contains("平板") { return "ipad" }
-        if name.contains("iphone") || name.contains("phone") || name.contains("手机") { return "iphone" }
-        if name.contains("mac") || name.contains("laptop") { return "laptopcomputer" }
-        return "rectangle.connected.to.line.below"
-    }
+    var symbol: String { deviceSymbol(for: remoteName) }
 }
 
 struct Dashboard: View {
@@ -61,12 +63,19 @@ struct Dashboard: View {
                     in: RoundedRectangle(cornerRadius: 8))
     }
 
+    private var deviceSummary: String {
+        let online = controller.status?.peers.count ?? 0
+        let offline = controller.offlineDevices.count
+        return offline == 0 ? "\(online) 台在线" : "\(online) 台在线 · \(offline) 台未连接"
+    }
+
     private var devices: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        let offline = controller.offlineDevices
+        return VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Text("设备").font(.system(size: 29, weight: .bold))
                 Spacer()
-                Text("\(controller.status?.peers.count ?? 0) 台在线")
+                Text(deviceSummary)
                     .font(.system(size: 12, weight: .medium, design: .monospaced)).foregroundStyle(.secondary)
             }.padding(.bottom, 20)
             HStack(spacing: 14) {
@@ -76,7 +85,7 @@ struct Dashboard: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(controller.target == nil || controller.capturing ? "正在控制" : "正在切换到")
                         .font(.caption).foregroundStyle(.white.opacity(0.73))
-                    Text(controller.target.map(controller.displayName) ?? "这台 Mac")
+                    Text(controller.target.map { controller.displayName($0) } ?? "这台 Mac")
                         .font(.system(size: 19, weight: .semibold)).foregroundStyle(.white).lineLimit(1)
                 }
                 Spacer()
@@ -99,7 +108,7 @@ struct Dashboard: View {
                 }.font(.callout).padding(.top, 12)
             }
             HStack {
-                Text("已连接的设备").font(.headline)
+                Text(offline.isEmpty ? "已连接的设备" : "蓝牙设备").font(.headline)
                 Spacer()
                 Button { controller.pairingHelp.toggle() } label: { Label("如何配对新设备？", systemImage: "questionmark.circle") }
                     .popover(isPresented: $controller.pairingHelp) {
@@ -111,65 +120,29 @@ struct Dashboard: View {
                                 Text("在要控制的设备上配对").font(.headline)
                                 Text("打开那台设备的蓝牙设置，点选「XIAO RHID」。")
                                 Text("配对后，回到这里，点设备旁的「开始控制」。")
+                                if controller.status?.isBondCapacityFull == true {
+                                    Text("已达到 \(maximumBonds) 台配对上限。如需配对新设备，可先在不需要的设备旁删除配对。")
+                                        .foregroundStyle(.secondary)
+                                }
                                 Text("在 iPhone 上用鼠标，还需打开「设置 → 辅助功能 → 触控 → 辅助触控」。").foregroundStyle(.secondary)
                             }
                         }.font(.callout).padding(18).frame(width: 300)
                     }
             }.padding(.top, 23).padding(.bottom, 10)
-            if let status = controller.status, !status.peers.isEmpty {
+            if let status = controller.status, !status.peers.isEmpty || !offline.isEmpty {
                 ScrollView {
                     VStack(spacing: 8) {
                         ForEach(status.peers, id: \.token) { peer in
-                            HStack(spacing: 12) {
-                                Image(systemName: peer.symbol).font(.system(size: 19, weight: .medium))
-                                    .frame(width: 38, height: 38)
-                                    .background(accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 9))
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(controller.displayName(peer)).font(.system(size: 15, weight: .semibold))
-                                        .lineLimit(1).help(controller.displayName(peer))
-                                    if controller.disconnecting[peer.token] != nil {
-                                        Text("正在断开").font(.caption).foregroundStyle(.secondary)
-                                    } else {
-                                        HStack(spacing: 6) {
-                                            Text(peer.capabilities).font(.caption).foregroundStyle(.secondary)
-                                            if controller.isKeepAwakeEnabled(peer) {
-                                                Label(controller.canKeepAwake(peer) ? "防休眠" : "防休眠未生效", systemImage: "cup.and.saucer")
-                                                    .font(.caption)
-                                                    .foregroundStyle(controller.canKeepAwake(peer) ? accent : .orange)
-                                                    .help(controller.keepAwakeDisabledReason(peer) ?? "保持该设备不休眠")
-                                            }
-                                        }
-                                    }
-                                }
-                                Spacer(minLength: 4)
-                                Text("\(peer.slot)").font(.system(size: 11, weight: .semibold, design: .monospaced))
-                                    .padding(.horizontal, 5).padding(.vertical, 2)
-                                    .overlay(RoundedRectangle(cornerRadius: 4).stroke(.secondary.opacity(0.35)))
-                                    .foregroundStyle(.secondary).help("在设备窗口中按 \(peer.slot) 选择")
-                                Button(controller.target?.token == peer.token ? (controller.capturing ? "控制中" : "切换中") : "开始控制") { controller.choose(peer) }
-                                    .buttonStyle(.borderedProminent).tint(accent)
-                                    .disabled(peer.mask == 0 || controller.target != nil || controller.disconnecting[peer.token] != nil)
-                                Menu {
-                                    Button("设置别名…") { controller.rename(peer) }.disabled(peer.address.isEmpty)
-                                    Toggle("防止休眠", isOn: Binding(
-                                        get: { controller.isKeepAwakeEnabled(peer) },
-                                        set: { controller.setKeepAwake($0, for: peer) }
-                                    )).disabled(!controller.isKeepAwakeEnabled(peer) && !controller.canKeepAwake(peer))
-                                    if let reason = controller.keepAwakeDisabledReason(peer) {
-                                        Text(reason)
-                                    }
-                                    if let name = peer.remoteName { Text("蓝牙名称  \(name)") }
-                                    if !peer.address.isEmpty { Text(peer.address.uppercased()) }
-                                    Divider()
-                                    Button("断开连接") { controller.disconnect(peer) }
-                                        .disabled(status.legacy || controller.disconnecting[peer.token] != nil)
-                                } label: { Image(systemName: "ellipsis.circle").font(.system(size: 17)) }
-                                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                                .accessibilityLabel("\(controller.displayName(peer))的操作")
+                            connectedRow(peer, status: status)
+                        }
+                        if !offline.isEmpty {
+                            HStack {
+                                Text("已配对 · 未连接").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                                Spacer()
+                            }.padding(.top, status.peers.isEmpty ? 0 : 8).padding(.bottom, 2)
+                            ForEach(offline) { device in
+                                offlineRow(device)
                             }
-                            .padding(.horizontal, 13).frame(height: 61)
-                            .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
-                            .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.primary.opacity(0.09)))
                         }
                     }.padding(1)
                 }
@@ -205,6 +178,109 @@ struct Dashboard: View {
                 Text("\(controller.exitShortcut.label)  回到 Mac")
             }.foregroundStyle(.secondary).font(.caption)
         }.padding(.horizontal, 25).padding(.top, 20).padding(.bottom, 15)
+    }
+
+    private func connectedRow(_ peer: BridgePeer, status: BridgeStatus) -> some View {
+        let isUnpairing = controller.isUnpairing(peer.address)
+        let isDisconnecting = controller.disconnecting[peer.token] != nil
+        return HStack(spacing: 12) {
+            Image(systemName: peer.symbol).font(.system(size: 19, weight: .medium))
+                .frame(width: 38, height: 38)
+                .background(accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 9))
+            VStack(alignment: .leading, spacing: 4) {
+                Text(controller.displayName(peer)).font(.system(size: 15, weight: .semibold))
+                    .lineLimit(1).help(controller.displayName(peer))
+                if isUnpairing {
+                    Text("正在删除配对").font(.caption).foregroundStyle(.secondary)
+                } else if isDisconnecting {
+                    Text("正在断开").font(.caption).foregroundStyle(.secondary)
+                } else {
+                    HStack(spacing: 6) {
+                        Text(peer.capabilities).font(.caption).foregroundStyle(.secondary)
+                        if controller.isKeepAwakeEnabled(peer) {
+                            Label(controller.canKeepAwake(peer) ? "防休眠" : "防休眠未生效", systemImage: "cup.and.saucer")
+                                .font(.caption)
+                                .foregroundStyle(controller.canKeepAwake(peer) ? accent : .orange)
+                                .help(controller.keepAwakeDisabledReason(peer) ?? "保持该设备不休眠")
+                        }
+                    }
+                }
+            }
+            Spacer(minLength: 4)
+            Text("\(peer.slot)").font(.system(size: 11, weight: .semibold, design: .monospaced))
+                .padding(.horizontal, 5).padding(.vertical, 2)
+                .overlay(RoundedRectangle(cornerRadius: 4).stroke(.secondary.opacity(0.35)))
+                .foregroundStyle(.secondary).help("在设备窗口中按 \(peer.slot) 选择")
+            Button(controller.target?.token == peer.token ? (controller.capturing ? "控制中" : "切换中") : "开始控制") { controller.choose(peer) }
+                .buttonStyle(.borderedProminent).tint(accent)
+                .disabled(peer.mask == 0 || controller.target != nil || isDisconnecting || isUnpairing)
+            Menu {
+                Button("设置别名…") { controller.rename(peer) }.disabled(peer.address.isEmpty)
+                Toggle("防止休眠", isOn: Binding(
+                    get: { controller.isKeepAwakeEnabled(peer) },
+                    set: { controller.setKeepAwake($0, for: peer) }
+                )).disabled(!controller.isKeepAwakeEnabled(peer) && !controller.canKeepAwake(peer))
+                if let reason = controller.keepAwakeDisabledReason(peer) {
+                    Text(reason)
+                }
+                if let name = peer.remoteName ?? controller.knownNames[peer.address.lowercased()] { Text("蓝牙名称  \(name)") }
+                if !peer.address.isEmpty { Text(peer.address.uppercased()) }
+                Divider()
+                Button("断开连接") { controller.disconnect(peer) }
+                    .disabled(status.legacy || isDisconnecting || isUnpairing)
+                if status.supportsBonds && status.isBonded(peer.address) {
+                    Button("删除配对", role: .destructive) {
+                        controller.confirmUnpair(address: peer.address, name: controller.displayName(peer), isConnected: true)
+                    }
+                    .disabled(isUnpairing)
+                }
+            } label: { Image(systemName: "ellipsis.circle").font(.system(size: 17)) }
+            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+            .accessibilityLabel("\(controller.displayName(peer))的操作")
+        }
+        .padding(.horizontal, 13).frame(height: 61)
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.primary.opacity(0.09)))
+    }
+
+    private func offlineRow(_ device: OfflineDevice) -> some View {
+        let isUnpairing = controller.isUnpairing(device.address)
+        let name = controller.displayName(for: device.address, remoteName: device.remoteName)
+        let hasName = controller.hasCustomOrKnownName(for: device.address, remoteName: device.remoteName)
+        let subtitle = isUnpairing ? "正在删除配对" : (hasName ? "未连接" : "未连接 · \(device.address.uppercased())")
+        return HStack(spacing: 12) {
+            Image(systemName: deviceSymbol(for: device.remoteName ?? controller.aliases[device.address]))
+                .font(.system(size: 19, weight: .medium)).foregroundStyle(.secondary)
+                .frame(width: 38, height: 38)
+                .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 9))
+            VStack(alignment: .leading, spacing: 4) {
+                Text(name).font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(.primary.opacity(0.8))
+                    .lineLimit(1).help(name)
+                Text(subtitle).font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 4)
+            Button(isUnpairing ? "删除中" : "删除配对") {
+                controller.confirmUnpair(address: device.address, name: name, isConnected: false)
+            }
+            .buttonStyle(.bordered)
+            .disabled(isUnpairing)
+            Menu {
+                Button("设置别名…") { controller.rename(address: device.address, remoteName: device.remoteName) }
+                if let remote = device.remoteName { Text("蓝牙名称  \(remote)") }
+                Text(device.address.uppercased())
+                Divider()
+                Button("删除配对", role: .destructive) {
+                    controller.confirmUnpair(address: device.address, name: name, isConnected: false)
+                }
+                .disabled(isUnpairing)
+            } label: { Image(systemName: "ellipsis.circle").font(.system(size: 17)) }
+            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+            .accessibilityLabel("\(name)的操作")
+        }
+        .padding(.horizontal, 13).frame(height: 61)
+        .background(Color(nsColor: .controlBackgroundColor).opacity(0.7), in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.primary.opacity(0.07)))
     }
 }
 

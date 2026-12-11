@@ -40,6 +40,8 @@ struct Peer {
 };
 
 static Peer peers[CONFIG_BT_NIMBLE_MAX_CONNECTIONS];
+static NimBLEAddress bonds[CONFIG_BT_NIMBLE_MAX_BONDS];
+static int bondCount;
 static Peer* active;
 static uint32_t nextToken, lastPing;
 static uint8_t keyState[8], mouseState[4];
@@ -52,9 +54,29 @@ static size_t inputSize;
 static constexpr size_t maxNameBytes = 64;
 static char nameReply[32 + 2 * maxNameBytes];
 static size_t nameReplySize;
-static char reply[64 + 36 * CONFIG_BT_NIMBLE_MAX_CONNECTIONS + sizeof(nameReply)];
+static char reply[112 + 36 * CONFIG_BT_NIMBLE_MAX_CONNECTIONS + 18 * CONFIG_BT_NIMBLE_MAX_BONDS + sizeof(nameReply)];
 static size_t replySize;
 static void pollSerial(ble_npl_event*);
+
+static bool sameAddress(const std::string& a, const char* b) {
+    if (a.size() != 17) return false;
+    for (size_t i = 0; i < 17; ++i) {
+        char ca = a[i], cb = b[i];
+        if (ca >= 'A' && ca <= 'F') ca += 'a' - 'A';
+        if (cb >= 'A' && cb <= 'F') cb += 'a' - 'A';
+        if (ca != cb) return false;
+    }
+    return true;
+}
+
+static void refreshBonds() {
+    bondCount = 0;
+    const int total = NimBLEDevice::getNumBonds();
+    for (int i = 0; i < total && bondCount < CONFIG_BT_NIMBLE_MAX_BONDS; ++i) {
+        const NimBLEAddress addr = NimBLEDevice::getBondedAddress(i);
+        if (!addr.isNull()) bonds[bondCount++] = addr;
+    }
+}
 
 static Peer* findPeer(uint16_t handle) {
     for (auto& peer : peers) if (peer.handle == handle) return &peer;
@@ -163,6 +185,7 @@ class ConnectionEvents : public NimBLEServerCallbacks {
     }
     void onIdentity(NimBLEConnInfo& info) override {
         if (auto* peer = findPeer(info.getConnHandle())) peer->address = info.getIdAddress().toString();
+        refreshBonds();
     }
     void onAuthenticationComplete(NimBLEConnInfo& info) override {
         if (auto* peer = findPeer(info.getConnHandle())) {
@@ -171,6 +194,7 @@ class ConnectionEvents : public NimBLEServerCallbacks {
             if (peer == active && !peer->encrypted) releaseInputs();
             if (!peer->encrypted) peer->wakeKind = WakeKind::none;
         }
+        refreshBonds();
     }
     void onDisconnect(NimBLEServer*, NimBLEConnInfo& info, int) override {
         if (auto* peer = findPeer(info.getConnHandle())) {
@@ -178,6 +202,7 @@ class ConnectionEvents : public NimBLEServerCallbacks {
             if (peer == active) releaseInputs();
             *peer = Peer{};
         }
+        refreshBonds();
         NimBLEDevice::startAdvertising();
     }
 };
@@ -214,19 +239,32 @@ static Peer* singlePeer() {
 }
 
 static void status() {
-    replySize = snprintf(reply, sizeof(reply), "RHIDV " RHID_FIRMWARE_REVISION "\nRHID2 %lu", (unsigned long)(active ? active->token : 0));
+    const size_t limit = sizeof(reply) - sizeof(nameReply);
+    auto append = [&](int written) {
+        if (written > 0) {
+            const size_t space = replySize < limit ? limit - 1 - replySize : 0;
+            replySize += std::min<size_t>(written, space);
+        }
+    };
+    replySize = 0;
+    append(snprintf(reply, limit, "RHIDV " RHID_FIRMWARE_REVISION "\nRHID2 %lu",
+                    (unsigned long)(active ? active->token : 0)));
     for (size_t i = 0; i < CONFIG_BT_NIMBLE_MAX_CONNECTIONS; ++i) {
         const auto& p = peers[i];
         if (p.token) {
-            replySize += snprintf(reply + replySize, sizeof(reply) - replySize, " %u/%lu/%u/%.17s",
-                                  unsigned(i + 1), (unsigned long)p.token, p.ready(), p.address.c_str());
+            append(snprintf(reply + replySize, limit - replySize, " %u/%lu/%u/%.17s",
+                            unsigned(i + 1), (unsigned long)p.token, p.ready(), p.address.c_str()));
         }
+    }
+    append(snprintf(reply + replySize, limit - replySize, "\nRHIDB"));
+    for (int i = 0; i < bondCount; ++i) {
+        append(snprintf(reply + replySize, limit - replySize, " %.17s", bonds[i].toString().c_str()));
     }
     // 旧版 Mac 客户端在恰好一台设备连接时仍可使用。
     const Peer* only = singlePeer();
-    replySize += snprintf(reply + replySize, sizeof(reply) - replySize, "\nRHID1 %u %lu %u\n",
-                          only ? only->ready() : 0, (unsigned long)(only ? only->token : 0),
-                          unsigned(only && active == only));
+    append(snprintf(reply + replySize, limit - replySize, "\nRHID1 %u %lu %u\n",
+                    only ? only->ready() : 0, (unsigned long)(only ? only->token : 0),
+                    unsigned(only && active == only)));
 }
 
 static void arm(Peer* peer) {
@@ -245,6 +283,38 @@ static int hexDigit(char value) {
     return -1;
 }
 
+static void unpair(const char* hex) {
+    uint8_t bytes[6];
+    for (size_t i = 0; i < 6; ++i) {
+        const int hi = hexDigit(hex[i * 2]), lo = hexDigit(hex[i * 2 + 1]);
+        if (hi < 0 || lo < 0) return;
+        bytes[i] = (hi << 4) | lo;
+    }
+    char target[18];
+    snprintf(target, sizeof(target), "%02x:%02x:%02x:%02x:%02x:%02x",
+             bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5]);
+    for (auto& peer : peers) {
+        if (peer.token && sameAddress(peer.address, target)) {
+            if (&peer == active) releaseInputs();
+            peer.wakeKind = WakeKind::none;
+        }
+    }
+    refreshBonds();
+    bool deleted = false;
+    for (int i = 0; i < bondCount; ++i) {
+        if (sameAddress(bonds[i].toString(), target)) {
+            if (NimBLEDevice::deleteBond(bonds[i])) deleted = true;
+        }
+    }
+    for (auto& peer : peers) {
+        if (peer.token && !peer.closing && sameAddress(peer.address, target)) {
+            if (NimBLEDevice::getServer()->disconnect(peer.handle) || deleted) peer.closing = true;
+        }
+    }
+    refreshBonds();
+    status();
+}
+
 static void handleLine(const char* line, size_t size) {
     if (size == 1) {
         switch (line[0]) {
@@ -253,6 +323,10 @@ static void handleLine(const char* line, size_t size) {
             case 'A': arm(singlePeer()); break;
             case 'R': releaseInputs(); break;
         }
+        return;
+    }
+    if (line[0] == 'U' && size == 13) {
+        unpair(line + 1);
         return;
     }
     if ((line[0] == 'A' || line[0] == 'D' || line[0] == 'N') && size == 9) {
@@ -339,11 +413,12 @@ static void handleLine(const char* line, size_t size) {
 }
 
 void setup() {
-    Serial.setTxBufferSize(512);
+    Serial.setTxBufferSize(768);
     Serial.begin(115200);
     NimBLEDevice::init("XIAO RHID");
     NimBLEDevice::setSecurityAuth(true, false, true);
     NimBLEDevice::setSecurityIOCap(BLE_HS_IO_NO_INPUT_OUTPUT);
+    refreshBonds();
     auto* server = NimBLEDevice::createServer();
     static ConnectionEvents connections;
     server->setCallbacks(&connections);

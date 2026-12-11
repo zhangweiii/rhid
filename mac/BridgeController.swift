@@ -3,6 +3,12 @@ import SwiftUI
 
 enum Panel { case devices, settings }
 
+struct OfflineDevice: Equatable, Identifiable {
+    let address: String
+    let remoteName: String?
+    var id: String { address }
+}
+
 final class BridgeController: NSObject, ObservableObject, NSApplicationDelegate, NSWindowDelegate {
     let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 850, height: 565),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable],
@@ -51,7 +57,9 @@ final class BridgeController: NSObject, ObservableObject, NSApplicationDelegate,
     @Published private(set) var message = ""
     @Published private(set) var controlNotice: String?
     @Published private(set) var disconnecting = [UInt32: Double]()
+    @Published private(set) var unpairing = [String: Double]()
     @Published private(set) var aliases: [String: String]
+    @Published private(set) var knownNames: [String: String]
     @Published private(set) var keepAwake: KeepAwakeConfig
     @Published private(set) var recordingKeepAwakeKey = false
     @Published private(set) var keepAwakeNote = ""
@@ -77,6 +85,7 @@ final class BridgeController: NSObject, ObservableObject, NSApplicationDelegate,
         explicitPort = path
         chosenPort = path ?? preferences.string(forKey: "usbPort") ?? ""
         aliases = preferences.dictionary(forKey: "deviceAliases") as? [String: String] ?? [:]
+        knownNames = preferences.dictionary(forKey: "deviceNames") as? [String: String] ?? [:]
         keepAwake = KeepAwakeConfig.saved(in: preferences)
         shortcut = Shortcut.saved(in: preferences)
         let bindings = ForwardedShortcut.saved(in: preferences)
@@ -234,7 +243,7 @@ final class BridgeController: NSObject, ObservableObject, NSApplicationDelegate,
 
     private func selectNumber(_ slot: Int, code: UInt16) {
         guard let peer = status?.peers.first(where: { $0.slot == slot && $0.mask != 0 }),
-              disconnecting[peer.token] == nil else { NSSound.beep(); return }
+              disconnecting[peer.token] == nil, !isUnpairing(peer.address) else { NSSound.beep(); return }
         choose(peer, direct: true, numberKey: code)
     }
 
@@ -268,16 +277,39 @@ final class BridgeController: NSObject, ObservableObject, NSApplicationDelegate,
         previousApp = nil
     }
 
-    func displayName(_ peer: BridgePeer) -> String {
-        aliases[peer.address.lowercased()] ?? peer.title
+    var offlineDevices: [OfflineDevice] {
+        guard let status else { return [] }
+        return status.offlineBondedAddresses.map { address in
+            OfflineDevice(address: address, remoteName: knownNames[address])
+        }
     }
 
-    func rename(_ peer: BridgePeer) {
-        guard !peer.address.isEmpty else { return }
-        show(.devices)
+    func isUnpairing(_ address: String) -> Bool {
+        let normalized = address.lowercased()
+        return !normalized.isEmpty && unpairing[normalized] != nil
+    }
+
+    func displayName(_ peer: BridgePeer) -> String {
         let address = peer.address.lowercased()
+        return aliases[address] ?? peer.remoteName ?? knownNames[address] ?? peer.title
+    }
+
+    func displayName(for address: String, remoteName: String? = nil) -> String {
+        let normalized = address.lowercased()
+        return aliases[normalized] ?? remoteName ?? knownNames[normalized] ?? "已配对设备"
+    }
+
+    func hasCustomOrKnownName(for address: String, remoteName: String? = nil) -> Bool {
+        let normalized = address.lowercased()
+        return aliases[normalized] != nil || remoteName != nil || knownNames[normalized] != nil
+    }
+
+    func rename(address rawAddress: String, remoteName: String?) {
+        let address = rawAddress.lowercased()
+        guard !address.isEmpty else { return }
+        show(.devices)
         let field = NSTextField(string: aliases[address] ?? "")
-        field.placeholderString = peer.remoteName ?? "例如：工作手机"
+        field.placeholderString = remoteName ?? knownNames[address] ?? "例如：工作手机"
         field.frame = NSRect(x: 0, y: 0, width: 290, height: 26)
         let alert = NSAlert()
         alert.messageText = "设备别名"
@@ -292,6 +324,40 @@ final class BridgeController: NSObject, ObservableObject, NSApplicationDelegate,
             self.aliases[address] = text.isEmpty ? nil : text
             self.preferences.set(self.aliases, forKey: "deviceAliases")
         }
+    }
+
+    func rename(_ peer: BridgePeer) {
+        rename(address: peer.address, remoteName: peer.remoteName)
+    }
+
+    func confirmUnpair(address rawAddress: String, name: String, isConnected: Bool) {
+        let address = rawAddress.lowercased()
+        guard !installing, !appUpdates.relaunching, window.attachedSheet == nil,
+              let status, status.supportsBonds, !address.isEmpty, unpairing[address] == nil else { return }
+        show(.devices)
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "删除「\(name)」的配对？"
+        alert.informativeText = isConnected
+            ? "会断开当前连接，并从 XIAO 中移除配对记录。之后如需重新连接，请在目标设备的蓝牙设置中先忽略「XIAO RHID」。"
+            : "会从 XIAO 中移除这台设备的配对记录。之后如需重新连接，请在目标设备的蓝牙设置中先忽略「XIAO RHID」。"
+        let remove = alert.addButton(withTitle: "删除配对")
+        remove.hasDestructiveAction = true
+        alert.addButton(withTitle: "取消")
+        alert.beginSheetModal(for: window) { [weak self] response in
+            guard let self, response == .alertFirstButtonReturn else { return }
+            self.unpair(address: address)
+        }
+    }
+
+    func unpair(address rawAddress: String) {
+        let address = rawAddress.lowercased()
+        guard let port, let status, status.supportsBonds, unpairing[address] == nil,
+              let command = SerialLink.unpairCommand(for: address) else { return }
+        if target?.address.lowercased() == address { stop() }
+        unpairing[address] = uptime
+        message = ""
+        do { try port.send(command) } catch { resetLink(error.localizedDescription) }
     }
 
     func recordShortcut() {
@@ -467,6 +533,7 @@ final class BridgeController: NSObject, ObservableObject, NSApplicationDelegate,
         currentPort = ""
         nameQueries.removeAll()
         disconnecting.removeAll()
+        unpairing.removeAll()
         keepAwakeScheduler.reset()
         connectionNote = reason
         nextScan = uptime + 2
@@ -527,7 +594,7 @@ final class BridgeController: NSObject, ObservableObject, NSApplicationDelegate,
     func choose(_ peer: BridgePeer, direct: Bool = false, numberKey: UInt16? = nil) {
         guard !appUpdates.relaunching, !installing, window.attachedSheet == nil,
               let status, let port, status.peers.contains(where: { $0.token == peer.token && $0.mask != 0 }),
-              disconnecting[peer.token] == nil, uptime - lastReply < 1 else { return }
+              disconnecting[peer.token] == nil, !isUnpairing(peer.address), uptime - lastReply < 1 else { return }
         if direct || shortcutView == .picker {
             releaseTarget()
             startShortcutView(.capture)
@@ -545,7 +612,7 @@ final class BridgeController: NSObject, ObservableObject, NSApplicationDelegate,
 
     func disconnect(_ peer: BridgePeer) {
         guard let port, let status, !status.legacy, status.peers.contains(where: { $0.token == peer.token }),
-              disconnecting[peer.token] == nil else { return }
+              disconnecting[peer.token] == nil, !isUnpairing(peer.address) else { return }
         if target?.token == peer.token { stop() }
         disconnecting[peer.token] = uptime
         do { try port.send(String(format: "D%08X", peer.token)) } catch { resetLink(error.localizedDescription) }
@@ -692,6 +759,35 @@ final class BridgeController: NSObject, ObservableObject, NSApplicationDelegate,
                     connectionNote = "USB 已连接"
                     nameQueries = nameQueries.filter { id, _ in reply.peers.contains { $0.token == id } }
                     disconnecting = disconnecting.filter { id, _ in reply.peers.contains { $0.token == id } }
+                    var namesChanged = false
+                    for peer in reply.peers {
+                        let address = peer.address.lowercased()
+                        if !address.isEmpty, let name = peer.remoteName, !name.isEmpty, knownNames[address] != name {
+                            knownNames[address] = name
+                            namesChanged = true
+                        }
+                    }
+                    if namesChanged { preferences.set(knownNames, forKey: "deviceNames") }
+                }
+                if !unpairing.isEmpty {
+                    let completed = unpairing.keys.filter { address in
+                        !reply.bondedAddresses.contains(address) &&
+                        !reply.peers.contains { $0.address.lowercased() == address }
+                    }
+                    if !completed.isEmpty {
+                        var namesChanged = false
+                        var keepAwakeChanged = false
+                        for address in completed {
+                            unpairing.removeValue(forKey: address)
+                            if knownNames.removeValue(forKey: address) != nil { namesChanged = true }
+                            if keepAwake.isEnabled(for: address) {
+                                keepAwake.setEnabled(false, for: address)
+                                keepAwakeChanged = true
+                            }
+                        }
+                        if namesChanged { preferences.set(knownNames, forKey: "deviceNames") }
+                        if keepAwakeChanged { keepAwake.save(in: preferences) }
+                    }
                 }
                 if let target {
                     let present = reply.peers.contains { $0.token == target.token && $0.mask == target.mask }
@@ -705,6 +801,10 @@ final class BridgeController: NSObject, ObservableObject, NSApplicationDelegate,
             if disconnecting.values.contains(where: { now - $0 > 3 }) {
                 disconnecting = disconnecting.filter { now - $0.value <= 3 }
                 message = "设备仍在线，可以重试断开。"
+            }
+            if unpairing.values.contains(where: { now - $0 > 3 }) {
+                unpairing = unpairing.filter { now - $0.value <= 3 }
+                message = "配对记录尚未清除，可以重试。"
             }
             if target != nil && !capturing && now - started > 1 { stop() }
             if now - lastReply > 1, status != nil { stop(); status = nil; connectionNote = "等待固件响应" }

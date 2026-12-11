@@ -7,6 +7,7 @@ struct BridgeError: LocalizedError {
 }
 
 let maximumPeers = 4
+let maximumBonds = 4
 
 struct BridgePeer: Equatable {
     let slot: Int
@@ -23,9 +24,26 @@ struct BridgeStatus: Equatable {
     var firmwareRevision: UInt32?
     func offersFirmware(_ bundled: UInt32) -> Bool { firmwareRevision.map { $0 < bundled } ?? true }
     var peers: [BridgePeer]
+    var bondedAddresses: [String] = []
     let activeToken: UInt32?
     let legacy: Bool
+    var supportsBonds = false
     var isAtCapacity: Bool { !legacy && peers.count == maximumPeers }
+    var isBondCapacityFull: Bool { supportsBonds && bondedAddresses.count >= maximumBonds }
+    var offlineBondedAddresses: [String] {
+        let connected = Set(peers.map { $0.address.lowercased() })
+        return bondedAddresses.filter { !connected.contains($0) }
+    }
+
+    func isBonded(_ address: String) -> Bool {
+        let normalized = address.lowercased()
+        return !normalized.isEmpty && bondedAddresses.contains(normalized)
+    }
+
+    static func isValidAddress(_ text: Substring) -> Bool {
+        let octets = text.split(separator: ":")
+        return octets.count == 6 && octets.allSatisfy { $0.count == 2 && UInt8($0, radix: 16) != nil }
+    }
 
     init?(_ line: String) {
         let parts = line.split(separator: " ")
@@ -44,8 +62,7 @@ struct BridgeStatus: Equatable {
             guard fields.count == 4, let slot = Int(fields[0]), (1...maximumPeers).contains(slot),
                   let token = UInt32(fields[1]), token != 0, let mask = Int(fields[2]), (0...3).contains(mask),
                   !devices.contains(where: { $0.slot == slot || $0.token == token }) else { return nil }
-            let octets = fields[3].split(separator: ":")
-            guard octets.count == 6, octets.allSatisfy({ $0.count == 2 && UInt8($0, radix: 16) != nil }) else { return nil }
+            guard BridgeStatus.isValidAddress(fields[3]) else { return nil }
             devices.append(BridgePeer(slot: slot, token: token, mask: mask, address: String(fields[3])))
         }
         guard active == 0 || devices.contains(where: { $0.token == active && $0.mask != 0 }) else { return nil }
@@ -55,10 +72,13 @@ struct BridgeStatus: Equatable {
     }
 
     var description: String {
-        guard !peers.isEmpty else { return "等待蓝牙设备连接" }
-        return peers.map { peer in
+        let online = peers.map { peer in
             "\(peer.title)（\(peer.capabilities)）" + (peer.token == activeToken ? " 正在转发" : "")
-        }.joined(separator: "，")
+        }
+        let offline = offlineBondedAddresses.map { "\($0.uppercased())（未连接）" }
+        let all = online + offline
+        guard !all.isEmpty else { return "等待蓝牙设备连接" }
+        return all.joined(separator: "，")
     }
 }
 
@@ -67,10 +87,30 @@ final class SerialLink {
     private var incoming = [UInt8]()
     private var discardLine = false
     private var sawMultiDeviceStatus = false
+    private var sawBonds = false
+    private var bondedAddresses = [String]()
     private var revision: UInt32?
     private var names: [UInt32: String] = [:]
 
     func needsName(_ token: UInt32) -> Bool { names[token] == nil }
+
+    static func unpairCommand(for address: String) -> String? {
+        guard BridgeStatus.isValidAddress(address[...]) else { return nil }
+        return "U" + address.replacingOccurrences(of: ":", with: "").uppercased()
+    }
+
+    private func readBonds(_ line: String) {
+        let parts = line.split(separator: " ")
+        guard parts.first == "RHIDB", parts.count <= 1 + maximumBonds else { return }
+        var addresses = [String]()
+        for item in parts.dropFirst() {
+            guard BridgeStatus.isValidAddress(item) else { return }
+            let normalized = String(item).lowercased()
+            if !addresses.contains(normalized) { addresses.append(normalized) }
+        }
+        bondedAddresses = addresses
+        sawBonds = true
+    }
 
     private func readName(_ line: String) {
         let parts = line.split(separator: " ")
@@ -116,6 +156,7 @@ final class SerialLink {
                 if byte == 10 {
                     if !discardLine {
                         let line = String(decoding: incoming, as: UTF8.self)
+                        if line == "RHIDB" || line.hasPrefix("RHIDB ") { readBonds(line) }
                         if line.hasPrefix("RHIDN ") { readName(line) }
                         if line.hasPrefix("RHIDV "), let value = UInt32(line.dropFirst(6)), value > 0 {
                             revision = value
@@ -140,6 +181,10 @@ final class SerialLink {
         }
         return statuses.map { value in
             var status = value
+            if !status.legacy && sawBonds {
+                status.bondedAddresses = bondedAddresses
+                status.supportsBonds = true
+            }
             for index in status.peers.indices {
                 if let name = names[status.peers[index].token], !name.isEmpty {
                     status.peers[index].remoteName = name

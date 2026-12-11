@@ -7,7 +7,7 @@ var path = [CChar](repeating: 0, count: 128)
 guard openpty(&master, &slave, &path, nil, nil) == 0 else { exit(1) }
 _ = fcntl(master, F_SETFL, O_NONBLOCK)
 let names: [UInt32: String] = [11: "工作手机", 12: "iPad Air"]
-let statusLine = "RHID2 0 1/11/3/02:00:00:00:00:01 2/12/3/02:00:00:00:00:02\n"
+let statusLine = "RHIDV 3\nRHID2 0 1/11/3/02:00:00:00:00:01 2/12/3/02:00:00:00:00:02\nRHIDB 02:00:00:00:00:01 02:00:00:00:00:02\n"
 let app = NSApplication.shared
 app.appearance = NSAppearance(named: .aqua)
 app.setActivationPolicy(.accessory)

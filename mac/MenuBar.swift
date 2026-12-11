@@ -41,12 +41,20 @@ final class MenuBar: NSObject, NSMenuDelegate {
         add(menu, title, nil)
         menu.addItem(.separator())
         let peers = controller.status?.peers ?? []
-        if peers.isEmpty { add(menu, controller.connectionNote, nil) }
+        let offline = controller.offlineDevices
+        if peers.isEmpty && offline.isEmpty {
+            add(menu, controller.status == nil ? controller.connectionNote : "等待蓝牙设备连接", nil)
+        }
         for p in peers {
             let row = add(menu, "\(p.slot)   \(controller.displayName(p))", #selector(choose))
             row.representedObject = NSNumber(value: p.token)
             row.state = controller.target?.token == p.token ? .on : .off
-            row.isEnabled = p.mask != 0 && controller.disconnecting[p.token] == nil
+            row.isEnabled = p.mask != 0 && controller.disconnecting[p.token] == nil && !controller.isUnpairing(p.address)
+        }
+        for device in offline {
+            let name = controller.displayName(for: device.address, remoteName: device.remoteName)
+            let suffix = controller.isUnpairing(device.address) ? "（正在删除配对）" : "（未连接）"
+            add(menu, "–   \(name)\(suffix)", nil)
         }
         add(menu, "回到 Mac", #selector(stop)).isEnabled = controller.target != nil
         if !peers.isEmpty && controller.status?.legacy == false {
@@ -58,7 +66,25 @@ final class MenuBar: NSObject, NSMenuDelegate {
             for peer in peers {
                 let row = add(disconnect, controller.displayName(peer), #selector(disconnectPeer(_:)))
                 row.representedObject = NSNumber(value: peer.token)
-                row.isEnabled = controller.disconnecting[peer.token] == nil
+                row.isEnabled = controller.disconnecting[peer.token] == nil && !controller.isUnpairing(peer.address)
+            }
+        }
+        if let status = controller.status, status.supportsBonds, !status.bondedAddresses.isEmpty {
+            let unpair = NSMenu(title: "删除配对")
+            unpair.autoenablesItems = false
+            let group = NSMenuItem(title: "删除配对", action: nil, keyEquivalent: "")
+            group.submenu = unpair
+            menu.addItem(group)
+            for peer in peers where status.isBonded(peer.address) {
+                let row = add(unpair, controller.displayName(peer), #selector(unpairDevice(_:)))
+                row.representedObject = peer.address.lowercased()
+                row.isEnabled = !controller.isUnpairing(peer.address)
+            }
+            for device in offline {
+                let name = controller.displayName(for: device.address, remoteName: device.remoteName)
+                let row = add(unpair, "\(name)（未连接）", #selector(unpairDevice(_:)))
+                row.representedObject = device.address
+                row.isEnabled = !controller.isUnpairing(device.address)
             }
         }
         menu.addItem(.separator())
@@ -86,6 +112,14 @@ final class MenuBar: NSObject, NSMenuDelegate {
         guard let token = sender.representedObject as? NSNumber,
               let peer = controller.status?.peers.first(where: { $0.token == token.uint32Value }) else { return }
         controller.disconnect(peer)
+    }
+    @objc private func unpairDevice(_ sender: NSMenuItem) {
+        guard let address = sender.representedObject as? String else { return }
+        if let peer = controller.status?.peers.first(where: { $0.address.lowercased() == address }) {
+            controller.confirmUnpair(address: address, name: controller.displayName(peer), isConnected: true)
+        } else {
+            controller.confirmUnpair(address: address, name: controller.displayName(for: address), isConnected: false)
+        }
     }
     @objc private func stop() { controller.stop() }
     @objc private func devices() { controller.show(.devices) }
