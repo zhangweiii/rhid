@@ -23,6 +23,7 @@ static uint8_t reportMap[] = {
 };
 
 static NimBLECharacteristic *keyboard, *mouse;
+enum class WakeKind : uint8_t { none, mouse, key };
 struct Peer {
     uint16_t handle = BLE_HS_CONN_HANDLE_NONE;
     uint32_t token = 0;
@@ -33,6 +34,8 @@ struct Peer {
     std::string name;
     bool nameRequested = false;
     bool nameComplete = false;
+    WakeKind wakeKind = WakeKind::none;
+    uint32_t wakeUntil = 0;
     unsigned ready() const { return encrypted && !closing ? subscriptions : 0; }
 };
 
@@ -109,6 +112,25 @@ static void queryName(Peer* peer) {
     nameReply[nameReplySize++] = '\n';
 }
 
+static void finishWake(Peer& peer) {
+    const WakeKind kind = peer.wakeKind;
+    peer.wakeKind = WakeKind::none;
+    if (kind == WakeKind::none || peer.handle == BLE_HS_CONN_HANDLE_NONE) return;
+    const unsigned mask = peer.ready();
+    bool ok = true;
+    if (kind == WakeKind::mouse && (mask & 2)) {
+        const uint8_t back[4] = {0, uint8_t(-1), 0, 0};
+        ok = mouse->notify(back, sizeof(back), peer.handle);
+    } else if (kind == WakeKind::key && (mask & 1)) {
+        const uint8_t up[8] = {};
+        ok = keyboard->notify(up, sizeof(up), peer.handle);
+    }
+    if (!ok) {
+        peer.closing = true;
+        NimBLEDevice::getServer()->disconnect(peer.handle);
+    }
+}
+
 static void releaseInputs() {
     if (!active) return;
     Peer* old = active;
@@ -147,6 +169,7 @@ class ConnectionEvents : public NimBLEServerCallbacks {
             peer->encrypted = info.isEncrypted();
             peer->address = info.getIdAddress().toString();
             if (peer == active && !peer->encrypted) releaseInputs();
+            if (!peer->encrypted) peer->wakeKind = WakeKind::none;
         }
     }
     void onDisconnect(NimBLEServer*, NimBLEConnInfo& info, int) override {
@@ -168,6 +191,8 @@ class ReportEvents : public NimBLECharacteristicCallbacks {
         else {
             if (peer == active && (peer->subscriptions & bit)) releaseInputs();
             peer->subscriptions &= ~bit;
+            if ((bit == 1 && peer->wakeKind == WakeKind::key) ||
+                (bit == 2 && peer->wakeKind == WakeKind::mouse)) peer->wakeKind = WakeKind::none;
         }
     }
     void onRead(NimBLECharacteristic* report, NimBLEConnInfo& info) override {
@@ -206,6 +231,7 @@ static void status() {
 
 static void arm(Peer* peer) {
     releaseInputs();
+    if (peer) finishWake(*peer);
     if (peer && peer->ready()) {
         lastPing = millis();
         active = peer;
@@ -247,6 +273,46 @@ static void handleLine(const char* line, size_t size) {
                 selected->closing = NimBLEDevice::getServer()->disconnect(selected->handle);
             }
             status();
+        }
+        return;
+    }
+    // 定向防休眠脉冲：不切换 active，由固件自动在短暂间隔后归位或松键。
+    if (line[0] == 'W' && ((size == 10 && line[1] == 'M') || (size == 14 && line[1] == 'K'))) {
+        uint32_t token = 0;
+        for (size_t i = 2; i < 10; ++i) {
+            const int digit = hexDigit(line[i]);
+            if (digit < 0) return;
+            token = (token << 4) | digit;
+        }
+        Peer* selected = nullptr;
+        for (auto& peer : peers) if (token && peer.token == token) selected = &peer;
+        if (!selected || selected == active || selected->wakeKind != WakeKind::none) return;
+        if (line[1] == 'M') {
+            if (!(selected->ready() & 2)) return;
+            const uint8_t step[4] = {0, 1, 0, 0};
+            if (mouse->notify(step, sizeof(step), selected->handle)) {
+                selected->wakeKind = WakeKind::mouse;
+                selected->wakeUntil = millis() + 40;
+            } else {
+                selected->closing = true;
+                NimBLEDevice::getServer()->disconnect(selected->handle);
+            }
+        } else {
+            if (!(selected->ready() & 1)) return;
+            int mhi = hexDigit(line[10]), mlo = hexDigit(line[11]);
+            int uhi = hexDigit(line[12]), ulo = hexDigit(line[13]);
+            if (mhi < 0 || mlo < 0 || uhi < 0 || ulo < 0) return;
+            const uint8_t mod = (mhi << 4) | mlo;
+            const uint8_t usage = (uhi << 4) | ulo;
+            if ((!mod && !usage) || usage > 0x73) return;
+            const uint8_t press[8] = {mod, 0, usage, 0, 0, 0, 0, 0};
+            if (keyboard->notify(press, sizeof(press), selected->handle)) {
+                selected->wakeKind = WakeKind::key;
+                selected->wakeUntil = millis() + 30;
+            } else {
+                selected->closing = true;
+                NimBLEDevice::getServer()->disconnect(selected->handle);
+            }
         }
         return;
     }
@@ -311,6 +377,11 @@ static void pollSerial(ble_npl_event*) {
     static bool overflow;
     if (active && millis() - lastPing > 1200)
         releaseInputs();
+    const uint32_t now = millis();
+    for (auto& peer : peers) {
+        if (peer.wakeKind != WakeKind::none && int32_t(now - peer.wakeUntil) >= 0)
+            finishWake(peer);
+    }
     for (size_t i = 0; i < inputSize; ++i) {
         const int c = inputBatch[i];
         if (c == '\n') {

@@ -127,8 +127,19 @@ struct Dashboard: View {
                                 VStack(alignment: .leading, spacing: 4) {
                                     Text(controller.displayName(peer)).font(.system(size: 15, weight: .semibold))
                                         .lineLimit(1).help(controller.displayName(peer))
-                                    Text(controller.disconnecting[peer.token] == nil ? peer.capabilities : "正在断开")
-                                        .font(.caption).foregroundStyle(.secondary)
+                                    if controller.disconnecting[peer.token] != nil {
+                                        Text("正在断开").font(.caption).foregroundStyle(.secondary)
+                                    } else {
+                                        HStack(spacing: 6) {
+                                            Text(peer.capabilities).font(.caption).foregroundStyle(.secondary)
+                                            if controller.isKeepAwakeEnabled(peer) {
+                                                Label(controller.canKeepAwake(peer) ? "防休眠" : "防休眠未生效", systemImage: "cup.and.saucer")
+                                                    .font(.caption)
+                                                    .foregroundStyle(controller.canKeepAwake(peer) ? accent : .orange)
+                                                    .help(controller.keepAwakeDisabledReason(peer) ?? "保持该设备不休眠")
+                                            }
+                                        }
+                                    }
                                 }
                                 Spacer(minLength: 4)
                                 Text("\(peer.slot)").font(.system(size: 11, weight: .semibold, design: .monospaced))
@@ -140,6 +151,13 @@ struct Dashboard: View {
                                     .disabled(peer.mask == 0 || controller.target != nil || controller.disconnecting[peer.token] != nil)
                                 Menu {
                                     Button("设置别名…") { controller.rename(peer) }.disabled(peer.address.isEmpty)
+                                    Toggle("防止休眠", isOn: Binding(
+                                        get: { controller.isKeepAwakeEnabled(peer) },
+                                        set: { controller.setKeepAwake($0, for: peer) }
+                                    )).disabled(!controller.isKeepAwakeEnabled(peer) && !controller.canKeepAwake(peer))
+                                    if let reason = controller.keepAwakeDisabledReason(peer) {
+                                        Text(reason)
+                                    }
                                     if let name = peer.remoteName { Text("蓝牙名称  \(name)") }
                                     if !peer.address.isEmpty { Text(peer.address.uppercased()) }
                                     Divider()
@@ -313,6 +331,47 @@ private struct SettingsPanel: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
+                section("防止休眠", "cup.and.saucer") {
+                    Picker("触发方式", selection: Binding(get: { controller.keepAwake.mode }, set: controller.setKeepAwakeMode)) {
+                        ForEach(KeepAwakeMode.allCases, id: \.self) { mode in
+                            Text(mode.title).tag(mode)
+                        }
+                    }.pickerStyle(.segmented)
+                    if controller.keepAwake.mode == .key {
+                        HStack {
+                            Picker("触发按键", selection: Binding(get: { controller.keepAwake.key }, set: controller.setKeepAwakeKey)) {
+                                ForEach(keepAwakeKeyChoices, id: \.id) { choice in
+                                    Text(choice.label).tag(choice)
+                                }
+                            }
+                            Button(controller.recordingKeepAwakeKey ? "取消录制" : "录制") {
+                                controller.recordKeepAwakeKey()
+                            }
+                            Menu {
+                                Button("恢复默认（右 Control）") { controller.setKeepAwakeKey(.rightControl) }
+                            } label: { Image(systemName: "ellipsis.circle") }
+                            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().accessibilityLabel("防休眠按键操作")
+                        }
+                        if !controller.keepAwakeNote.isEmpty {
+                            Text(controller.keepAwakeNote).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    Picker("触发间隔", selection: Binding(get: { controller.keepAwake.intervalSeconds }, set: controller.setKeepAwakeInterval)) {
+                        ForEach(KeepAwakeConfig.intervalChoices, id: \.self) { seconds in
+                            Text(intervalLabel(seconds)).tag(seconds)
+                        }
+                    }
+                    Text(controller.keepAwake.mode == .key
+                         ? "在设备右侧「…」菜单中可为每台设备单独开关。默认轻按右 Control，看视频时不会弹控制栏；当前正在控制的设备会自动跳过，退出 RHID 后停止。"
+                         : "在设备右侧「…」菜单中可为每台设备单独开关。鼠标微动会发送 ±1px 相对位移并自动归位；看视频时可能会短暂唤出播放控制栏。")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if controller.status != nil && !controller.supportsKeepAwake {
+                        Text("当前桥接板固件暂不支持防休眠，请在设备页升级至版本 \(KeepAwakeConfig.minimumFirmwareRevision) 固件。")
+                            .font(.caption).foregroundStyle(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
                 section("USB 桥接板", "cable.connector") {
                     Picker("串口", selection: Binding(get: { controller.chosenPort }, set: controller.selectPort)) {
                         Text("自动识别").tag("")
@@ -342,6 +401,16 @@ private struct SettingsPanel: View {
         .sheet(item: $editor) { kind in
             ShortcutEditor(controller: controller, kind: kind)
         }
+    }
+
+    private var keepAwakeKeyChoices: [KeepAwakeKey] {
+        KeepAwakeKey.presets.contains(where: { $0.id == controller.keepAwake.key.id })
+            ? KeepAwakeKey.presets
+            : KeepAwakeKey.presets + [controller.keepAwake.key]
+    }
+
+    private func intervalLabel(_ seconds: Int) -> String {
+        seconds < 60 ? "\(seconds) 秒" : "\(seconds / 60) 分钟"
     }
 
     private func section<Content: View>(_ title: String, _ symbol: String, @ViewBuilder content: () -> Content) -> some View {

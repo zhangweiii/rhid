@@ -296,4 +296,31 @@ final class MacInputCapture: InputCapture {
         }
         return modifiers
     }
+
+    static func keepAwakeKey(from event: NSEvent) -> KeepAwakeKey? {
+        if event.type == .flagsChanged {
+            let modifierKeys: [UInt16: (NSEvent.ModifierFlags, KeepAwakeKey)] = [
+                59: (.control, .leftControl),
+                62: (.control, .rightControl),
+                56: (.shift, .leftShift),
+                60: (.shift, .rightShift),
+                58: (.option, KeepAwakeKey(modifiers: 0x04, usage: 0, label: "左 Option (⌥)")),
+                61: (.option, KeepAwakeKey(modifiers: 0x40, usage: 0, label: "右 Option (⌥)")),
+                55: (.command, KeepAwakeKey(modifiers: 0x08, usage: 0, label: "左 Command (⌘)")),
+                54: (.command, KeepAwakeKey(modifiers: 0x80, usage: 0, label: "右 Command (⌘)"))
+            ]
+            guard let (flag, key) = modifierKeys[event.keyCode], event.modifierFlags.contains(flag) else { return nil }
+            return key
+        }
+        guard event.type == .keyDown, event.keyCode != 53, let hidUsage = usage[event.keyCode], hidUsage <= 0x73 else { return nil }
+        if let preset = KeepAwakeKey.presets.first(where: { $0.modifiers == 0 && $0.usage == hidUsage }) { return preset }
+        let extraLabels: [UInt16: String] = [107: "F14", 113: "F15", 114: "Help", 71: "Clear"]
+        let label = Shortcut.keyChoices.first(where: { $0.0 == UInt32(event.keyCode) })?.1
+            ?? extraLabels[event.keyCode]
+            ?? {
+                let text = (event.charactersIgnoringModifiers ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                return text.isEmpty ? "HID \(hidUsage)" : text.uppercased()
+            }()
+        return KeepAwakeKey(modifiers: 0, usage: hidUsage, label: label)
+    }
 }

@@ -31,6 +31,7 @@ final class BridgeController: NSObject, ObservableObject, NSApplicationDelegate,
     private var nameQueries = [UInt32: Double]()
     private var reports = InputReports()
     private var sequence = ShortcutSequence()
+    private var keepAwakeScheduler = KeepAwakeScheduler()
     private enum ShortcutView { case none, picker, capture }
     private var shortcutView = ShortcutView.none
     private let captureWindow = CaptureWindow()
@@ -51,6 +52,9 @@ final class BridgeController: NSObject, ObservableObject, NSApplicationDelegate,
     @Published private(set) var controlNotice: String?
     @Published private(set) var disconnecting = [UInt32: Double]()
     @Published private(set) var aliases: [String: String]
+    @Published private(set) var keepAwake: KeepAwakeConfig
+    @Published private(set) var recordingKeepAwakeKey = false
+    @Published private(set) var keepAwakeNote = ""
     @Published private(set) var shortcut: Shortcut
     @Published private(set) var exitShortcut: Shortcut
     @Published private(set) var forwardedShortcuts: [ForwardedShortcut]
@@ -73,6 +77,7 @@ final class BridgeController: NSObject, ObservableObject, NSApplicationDelegate,
         explicitPort = path
         chosenPort = path ?? preferences.string(forKey: "usbPort") ?? ""
         aliases = preferences.dictionary(forKey: "deviceAliases") as? [String: String] ?? [:]
+        keepAwake = KeepAwakeConfig.saved(in: preferences)
         shortcut = Shortcut.saved(in: preferences)
         let bindings = ForwardedShortcut.saved(in: preferences)
         forwardedShortcuts = bindings
@@ -150,6 +155,7 @@ final class BridgeController: NSObject, ObservableObject, NSApplicationDelegate,
         cancelSequence()
         stop(restoreFocus: false)
         recording = false
+        recordingKeepAwakeKey = false
         panel = page
         refreshAccessibility()
         showWindow()
@@ -204,6 +210,7 @@ final class BridgeController: NSObject, ObservableObject, NSApplicationDelegate,
         switch stroke {
         case .down:
             if recording { recordShortcut(); return }
+            if recordingKeepAwakeKey { recordKeepAwakeKey(); return }
             guard window.attachedSheet == nil else { return }
             sequence.phase = .held(uptime)
             hotKey.listenForNumber(after: shortcut)
@@ -288,8 +295,68 @@ final class BridgeController: NSObject, ObservableObject, NSApplicationDelegate,
     }
 
     func recordShortcut() {
+        recordingKeepAwakeKey = false
+        keepAwakeNote = ""
         recording.toggle()
         shortcutNote = recording ? "请按修饰键和字母、数字或空格。Esc 取消。" : ""
+    }
+
+    var supportsKeepAwake: Bool {
+        (status?.firmwareRevision ?? 0) >= KeepAwakeConfig.minimumFirmwareRevision
+    }
+
+    func isKeepAwakeEnabled(_ peer: BridgePeer) -> Bool {
+        keepAwake.isEnabled(for: peer.address)
+    }
+
+    func canKeepAwake(_ peer: BridgePeer) -> Bool {
+        !peer.address.isEmpty && supportsKeepAwake && (peer.mask & keepAwake.mode.requiredMask) != 0
+    }
+
+    func isKeepAwakeActive(_ peer: BridgePeer) -> Bool {
+        isKeepAwakeEnabled(peer) && canKeepAwake(peer)
+    }
+
+    func keepAwakeDisabledReason(_ peer: BridgePeer) -> String? {
+        guard !peer.address.isEmpty else { return "旧版固件不支持按设备防休眠" }
+        if !supportsKeepAwake { return "需先升级桥接板固件至版本 \(KeepAwakeConfig.minimumFirmwareRevision)" }
+        if (peer.mask & keepAwake.mode.requiredMask) == 0 {
+            return keepAwake.mode == .mouse ? "设备未启用鼠标（iPhone 需开启辅助触控）" : "设备未启用键盘"
+        }
+        return nil
+    }
+
+    func setKeepAwake(_ enabled: Bool, for peer: BridgePeer) {
+        guard !peer.address.isEmpty else { return }
+        keepAwake.setEnabled(enabled, for: peer.address)
+        keepAwake.save(in: preferences)
+    }
+
+    func setKeepAwakeMode(_ mode: KeepAwakeMode) {
+        recordingKeepAwakeKey = false
+        keepAwakeNote = ""
+        keepAwake.mode = mode
+        keepAwake.save(in: preferences)
+    }
+
+    func setKeepAwakeKey(_ key: KeepAwakeKey) {
+        guard key.isValid else { return }
+        recordingKeepAwakeKey = false
+        keepAwakeNote = ""
+        keepAwake.key = key
+        keepAwake.save(in: preferences)
+    }
+
+    func setKeepAwakeInterval(_ seconds: Int) {
+        keepAwake.intervalSeconds = seconds
+        keepAwake.save(in: preferences)
+    }
+
+    func recordKeepAwakeKey() {
+        recording = false
+        shortcutNote = ""
+        recordingKeepAwakeKey.toggle()
+        keepAwakeNote = recordingKeepAwakeKey ? "请按要发送的按键（支持修饰键或功能键）。Esc 取消。" : ""
     }
 
     func applyShortcut(_ value: Shortcut) {
@@ -400,6 +467,7 @@ final class BridgeController: NSObject, ObservableObject, NSApplicationDelegate,
         currentPort = ""
         nameQueries.removeAll()
         disconnecting.removeAll()
+        keepAwakeScheduler.reset()
         connectionNote = reason
         nextScan = uptime + 2
     }
@@ -548,6 +616,20 @@ final class BridgeController: NSObject, ObservableObject, NSApplicationDelegate,
             else { shortcutNote = "至少使用 ⌃、⌥、⌘ 中的一个修饰键。" }
             return true
         }
+        if recordingKeepAwakeKey && (event.type == .keyDown || event.type == .flagsChanged) {
+            if event.type == .keyDown && event.keyCode == 53 {
+                recordKeepAwakeKey()
+                return true
+            }
+            if let key = MacInputCapture.keepAwakeKey(from: event) {
+                setKeepAwakeKey(key)
+                return true
+            }
+            if event.type == .keyDown {
+                keepAwakeNote = "无法识别该按键，请改用其他按键或从列表选择。"
+                return true
+            }
+        }
         if (shortcutView == .picker || sequence.phase != .idle) && event.type == .keyDown &&
             !event.isARepeat, let index = MacGlobalShortcuts.numbers.firstIndex(of: Int(event.keyCode)) {
             cancelSequence()
@@ -642,6 +724,11 @@ final class BridgeController: NSObject, ObservableObject, NSApplicationDelegate,
                 }
             }
             if capturing, let report = reports.takeMouseReport() { try port.sendReport("M", report) }
+            if let status {
+                for command in keepAwakeScheduler.dueCommands(status: status, activeToken: target?.token, config: keepAwake, now: now) {
+                    try port.send(command)
+                }
+            }
         } catch {
             if status == nil { offerInstallationForSilentBoard() }
             resetLink(error.localizedDescription)
@@ -656,10 +743,11 @@ final class BridgeController: NSObject, ObservableObject, NSApplicationDelegate,
 
     func windowDidResignKey(_ notification: Notification) {
         recording = false
+        recordingKeepAwakeKey = false
         let receiver = shortcutView == .capture ? captureWindow : window
         if notification.object as? NSWindow === receiver { stop(restoreFocus: false) }
     }
-    func windowWillClose(_ notification: Notification) { recording = false; stop(restoreFocus: false) }
+    func windowWillClose(_ notification: Notification) { recording = false; recordingKeepAwakeKey = false; stop(restoreFocus: false) }
     func applicationWillResignActive(_ notification: Notification) { stop(restoreFocus: false) }
     func applicationWillTerminate(_ notification: Notification) {
         NSWorkspace.shared.notificationCenter.removeObserver(self)

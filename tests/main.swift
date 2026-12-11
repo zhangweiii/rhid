@@ -269,6 +269,18 @@ guard case .scroll(-2)? = MacInputCapture.input(from: scrollEvent(units: .pixel,
     fatalError("开启自然滚动时精准滚轮应抵消本机反转")
 }
 
+func modifierEvent(_ keyCode: UInt16, _ flags: NSEvent.ModifierFlags) -> NSEvent {
+    NSEvent.keyEvent(with: .flagsChanged, location: .zero, modifierFlags: flags, timestamp: 0,
+                     windowNumber: 0, context: nil, characters: "", charactersIgnoringModifiers: "",
+                     isARepeat: false, keyCode: keyCode)!
+}
+expect(MacInputCapture.keepAwakeKey(from: modifierEvent(62, [.control])) == .rightControl, "录制右 Control 修饰键")
+expect(MacInputCapture.keepAwakeKey(from: modifierEvent(62, [])) == nil, "忽略修饰键释放事件")
+expect(MacInputCapture.keepAwakeKey(from: modifierEvent(56, [.shift])) == .leftShift, "录制左 Shift 修饰键")
+expect(MacInputCapture.keepAwakeKey(from: stroke(106)) == .f16, "录制 F16 功能键")
+expect(MacInputCapture.keepAwakeKey(from: stroke(kVK_Space)) == KeepAwakeKey(modifiers: 0, usage: 44, label: "空格"), "录制自定义普通键")
+expect(MacInputCapture.keepAwakeKey(from: stroke(kVK_Escape)) == nil, "Esc 保留用于取消录制")
+
 var mouse = Mouse(buttons: 1, x: 140, y: -3, wheel: 0)
 expect(mouse.takeReport() == [1,127,253,0] && mouse.takeReport() == [1,13,0,0], "相对移动报告")
 expect(mouse.takeReport() == nil, "真实移动发送完毕后不再产生鼠标报告")

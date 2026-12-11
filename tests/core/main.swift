@@ -1,3 +1,5 @@
+import Foundation
+
 // 内存串口使用真实的命令编码、分帧和设备状态解析。
 final class MemorySerial: SerialTransport {
     var received: [[UInt8]] = []
@@ -57,4 +59,36 @@ try send(.button(index: 0, pressed: true))
 try send(.button(index: 0, pressed: false))
 precondition(serial.written == ["M007FFE01\n", "M000D0000\n", "M01000000\n", "M00000000\n"])
 precondition(reports.takeMouseReport() == nil)
-print("通过：共享层的键盘、鼠标、串口编码、分帧、设备名称和快捷键计时。")
+
+// 防休眠配置、持久化与多设备独立调度验证。
+let keepPrefs = UserDefaults(suiteName: "org.rhid.core.tests.\(UUID().uuidString)")!
+var keepConfig = KeepAwakeConfig.saved(in: keepPrefs)
+precondition(keepConfig.mode == .key && keepConfig.key == .rightControl && keepConfig.intervalSeconds == 60, "默认使用右 Control 每 60 秒保活")
+precondition(keepConfig.command(for: 0x0B) == "WK0000000B1000", "默认右 Control 指令格式")
+keepConfig.setEnabled(true, for: "02:00:00:00:00:01")
+keepConfig.setEnabled(true, for: "02:00:00:00:00:02")
+keepConfig.save(in: keepPrefs)
+let reloadedConfig = KeepAwakeConfig.saved(in: keepPrefs)
+precondition(reloadedConfig.isEnabled(for: "02:00:00:00:00:01") && reloadedConfig.isEnabled(for: "02:00:00:00:00:02"))
+precondition(!reloadedConfig.isEnabled(for: "02:00:00:00:00:03"))
+
+var scheduler = KeepAwakeScheduler()
+let v1Status = try versionedStatus(["RHIDV 1\nRHID2 0 1/11/3/02:00:00:00:00:01 2/12/1/02:00:00:00:00:02 3/13/3/02:00:00:00:00:03\n"])
+precondition(scheduler.dueCommands(status: v1Status, activeToken: nil, config: keepConfig, now: 100).isEmpty, "旧版固件不发送定向防休眠指令")
+precondition(scheduler.dueCommands(status: v1Status, activeToken: nil, config: keepConfig, now: 200).isEmpty)
+
+let v2Status = try versionedStatus(["RHIDV 2\nRHID2 0 1/11/3/02:00:00:00:00:01 2/12/1/02:00:00:00:00:02 3/13/3/02:00:00:00:00:03\n"])
+precondition(scheduler.dueCommands(status: v2Status, activeToken: nil, config: keepConfig, now: 100).isEmpty, "刚连接或刚开启先等待一个周期")
+precondition(scheduler.dueCommands(status: v2Status, activeToken: nil, config: keepConfig, now: 159).isEmpty)
+precondition(scheduler.dueCommands(status: v2Status, activeToken: nil, config: keepConfig, now: 160) == ["WK0000000B1000", "WK0000000C1000"], "多个开启设备独立触发，未开启设备不触发")
+precondition(scheduler.dueCommands(status: v2Status, activeToken: 11, config: keepConfig, now: 220) == ["WK0000000C1000"], "主动控制设备 11 时跳过该设备，不影响后台设备 12")
+precondition(scheduler.dueCommands(status: v2Status, activeToken: nil, config: keepConfig, now: 221).isEmpty, "退出控制设备 11 后重新计时")
+precondition(scheduler.dueCommands(status: v2Status, activeToken: nil, config: keepConfig, now: 280) == ["WK0000000B1000", "WK0000000C1000"])
+
+keepConfig.key = .f16
+precondition(keepConfig.command(for: 12) == "WK0000000C006B", "自定义功能键 F16 指令编码")
+keepConfig.mode = .mouse
+keepConfig.intervalSeconds = 30
+precondition(scheduler.dueCommands(status: v2Status, activeToken: nil, config: keepConfig, now: 281).isEmpty, "缩短间隔后按新间隔钳制")
+precondition(scheduler.dueCommands(status: v2Status, activeToken: nil, config: keepConfig, now: 311) == ["WM0000000B"], "鼠标微动模式仅向订阅鼠标的设备发送")
+print("通过：共享层的键盘、鼠标、串口编码、分帧、设备名称、快捷键计时和防休眠调度。")
