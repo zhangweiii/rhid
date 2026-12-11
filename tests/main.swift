@@ -250,6 +250,25 @@ _ = feed("RHID2 0\n")
 expect(port.needsName(11), "断开后清理会话名称")
 _ = feed("RHIDN 23 -\n")
 expect(!port.needsName(23), "未公开名称时停止重复请求")
+func scrollEvent(units: CGScrollEventUnit, value: Int32, inverted: Bool) -> NSEvent {
+    let cg = CGEvent(scrollWheelEvent2Source: nil, units: units, wheelCount: 1, wheel1: value, wheel2: 0, wheel3: 0)!
+    // CoreGraphics 内部字段 137 对应 NSEvent.isDirectionInvertedFromDevice。
+    cg.setIntegerValueField(CGEventField(rawValue: 137)!, value: inverted ? 1 : 0)
+    return NSEvent(cgEvent: cg)!
+}
+guard case .scroll(-2)? = MacInputCapture.input(from: scrollEvent(units: .line, value: -2, inverted: false)) else {
+    fatalError("关闭自然滚动时应保持原始鼠标滚轮方向")
+}
+guard case .scroll(-2)? = MacInputCapture.input(from: scrollEvent(units: .line, value: 2, inverted: true)) else {
+    fatalError("开启自然滚动时应抵消本机反转，发出与直连一致的鼠标滚轮方向")
+}
+guard case .scroll(-2)? = MacInputCapture.input(from: scrollEvent(units: .pixel, value: -24, inverted: false)) else {
+    fatalError("关闭自然滚动时精准滚轮应按比例缩放并保持方向")
+}
+guard case .scroll(-2)? = MacInputCapture.input(from: scrollEvent(units: .pixel, value: 24, inverted: true)) else {
+    fatalError("开启自然滚动时精准滚轮应抵消本机反转")
+}
+
 var mouse = Mouse(buttons: 1, x: 140, y: -3, wheel: 0)
 expect(mouse.takeReport() == [1,127,253,0] && mouse.takeReport() == [1,13,0,0], "相对移动报告")
 expect(mouse.takeReport() == nil, "真实移动发送完毕后不再产生鼠标报告")

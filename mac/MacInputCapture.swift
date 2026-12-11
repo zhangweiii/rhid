@@ -269,7 +269,9 @@ final class MacInputCapture: InputCapture {
         case .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
             return .move(x: event.deltaX, y: event.deltaY)
         case .scrollWheel:
-            return .scroll(event.scrollingDeltaY / (event.hasPreciseScrollingDeltas ? 12 : 1))
+            // 抵消本机自然滚动反转，让发出的 HID 滚轮方向与鼠标直连被控端一致。
+            let direction: Double = event.isDirectionInvertedFromDevice ? -1 : 1
+            return .scroll(event.scrollingDeltaY * direction / (event.hasPreciseScrollingDeltas ? 12 : 1))
         case .leftMouseDown, .rightMouseDown, .otherMouseDown:
             return .button(index: event.buttonNumber, pressed: true)
         case .leftMouseUp, .rightMouseUp, .otherMouseUp:
