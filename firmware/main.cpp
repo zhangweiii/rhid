@@ -4,6 +4,8 @@
 #include <atomic>
 #include "version.h"
 #include "nimble/porting/nimble/include/nimble/nimble_port.h"
+#include "nimble/nimble/host/include/host/ble_hs.h"
+#include "nimble/nimble/host/include/host/ble_store.h"
 
 // 两个独立的 HID 报告。BLE 的 Report Reference 携带 ID，数据本身不带 ID。
 static uint8_t reportMap[] = {
@@ -195,6 +197,9 @@ class ConnectionEvents : public NimBLEServerCallbacks {
             if (!peer->encrypted) peer->wakeKind = WakeKind::none;
         }
         refreshBonds();
+        // 配对写入解析列表时 ble_hs_pvcy_add_entry 会暂停广播，认证结束后需恢复。
+        if (NimBLEDevice::getServer()->getConnectedCount() < CONFIG_BT_NIMBLE_MAX_CONNECTIONS)
+            NimBLEDevice::startAdvertising();
     }
     void onDisconnect(NimBLEServer*, NimBLEConnInfo& info, int) override {
         if (auto* peer = findPeer(info.getConnHandle())) {
@@ -204,6 +209,33 @@ class ConnectionEvents : public NimBLEServerCallbacks {
         }
         refreshBonds();
         NimBLEDevice::startAdvertising();
+    }
+};
+
+class DeviceEvents : public NimBLEDeviceCallbacks {
+    int onStoreStatus(struct ble_store_status_event* event, void* arg) override {
+        if (event->event_code != BLE_STORE_EVENT_OVERFLOW) {
+            return ble_store_util_status_rr(event, arg);
+        }
+        // RPA 映射缓存满时直接放弃写入，避免 NimBLE 默认淘汰策略误删刚完成配对的设备。
+        if (event->overflow.obj_type == BLE_STORE_OBJ_TYPE_PEER_ADDR) {
+            return BLE_HS_ESTORE_CAP;
+        }
+        // NimBLE 在广播期间调用 ble_gap_unpair 淘汰旧记录会返回 BLE_HS_EBUSY，需先暂停广播。
+        const bool wasAdvertising = NimBLEDevice::getAdvertising()->isAdvertising();
+        if (wasAdvertising) NimBLEDevice::stopAdvertising();
+        int rc;
+        if (event->overflow.obj_type == BLE_STORE_OBJ_TYPE_OUR_SEC ||
+            event->overflow.obj_type == BLE_STORE_OBJ_TYPE_PEER_SEC) {
+            rc = ble_gap_unpair_oldest_except(&event->overflow.value->sec.peer_addr);
+        } else {
+            rc = ble_store_util_status_rr(event, arg);
+        }
+        if (wasAdvertising && NimBLEDevice::getServer()->getConnectedCount() < CONFIG_BT_NIMBLE_MAX_CONNECTIONS) {
+            NimBLEDevice::startAdvertising();
+        }
+        refreshBonds();
+        return rc;
     }
 };
 
@@ -422,6 +454,8 @@ void setup() {
     Serial.setTxBufferSize(768);
     Serial.begin(115200);
     NimBLEDevice::init("XIAO RHID");
+    static DeviceEvents deviceEvents;
+    NimBLEDevice::setDeviceCallbacks(&deviceEvents);
     NimBLEDevice::setSecurityAuth(true, false, true);
     NimBLEDevice::setSecurityIOCap(BLE_HS_IO_NO_INPUT_OUTPUT);
     refreshBonds();
