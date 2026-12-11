@@ -212,13 +212,49 @@ class ConnectionEvents : public NimBLEServerCallbacks {
     }
 };
 
+// NimBLE 2.3.7 的 ble_gatts_peer_cl_sup_feat_update/bonding_restored 未将解析后的
+// PUBLIC_ID/RANDOM_ID 归一化为 PUBLIC/RANDOM，且删除不存在的 CSFC 记录时直接把
+// BLE_HS_ENOENT(5) 当作 ATT 错误 0x05(Insufficient Authentication) 返回，导致 BlueZ 误触发
+// MITM 重配对并在 REPEAT_PAIRING 回调里把刚保存好的 LTK 清空。
+static void normalizePeerAddrType(ble_addr_t& addr) {
+    if (addr.type == BLE_ADDR_PUBLIC_ID) addr.type = BLE_ADDR_PUBLIC;
+    else if (addr.type == BLE_ADDR_RANDOM_ID) addr.type = BLE_ADDR_RANDOM;
+}
+
+extern "C" {
+int __real_ble_store_read_csfc(const struct ble_store_key_csfc* key, struct ble_store_value_csfc* out_value);
+int __real_ble_store_write_csfc(const struct ble_store_value_csfc* value);
+int __real_ble_store_delete_csfc(const struct ble_store_key_csfc* key);
+
+int __wrap_ble_store_read_csfc(const struct ble_store_key_csfc* key, struct ble_store_value_csfc* out_value) {
+    struct ble_store_key_csfc normalized = *key;
+    normalizePeerAddrType(normalized.peer_addr);
+    return __real_ble_store_read_csfc(&normalized, out_value);
+}
+
+int __wrap_ble_store_write_csfc(const struct ble_store_value_csfc* value) {
+    struct ble_store_value_csfc normalized = *value;
+    normalizePeerAddrType(normalized.peer_addr);
+    (void)__real_ble_store_write_csfc(&normalized);
+    return 0;
+}
+
+int __wrap_ble_store_delete_csfc(const struct ble_store_key_csfc* key) {
+    struct ble_store_key_csfc normalized = *key;
+    normalizePeerAddrType(normalized.peer_addr);
+    (void)__real_ble_store_delete_csfc(&normalized);
+    return 0;
+}
+}
+
 class DeviceEvents : public NimBLEDeviceCallbacks {
     int onStoreStatus(struct ble_store_status_event* event, void* arg) override {
         if (event->event_code != BLE_STORE_EVENT_OVERFLOW) {
             return ble_store_util_status_rr(event, arg);
         }
-        // RPA 映射缓存满时直接放弃写入，避免 NimBLE 默认淘汰策略误删刚完成配对的设备。
-        if (event->overflow.obj_type == BLE_STORE_OBJ_TYPE_PEER_ADDR) {
+        // RPA/CSFC 辅助缓存满时直接放弃写入，避免 NimBLE 默认淘汰策略误删已配对设备。
+        if (event->overflow.obj_type == BLE_STORE_OBJ_TYPE_PEER_ADDR ||
+            event->overflow.obj_type == BLE_STORE_OBJ_TYPE_CSFC) {
             return BLE_HS_ESTORE_CAP;
         }
         // NimBLE 在广播期间调用 ble_gap_unpair 淘汰旧记录会返回 BLE_HS_EBUSY，需先暂停广播。
