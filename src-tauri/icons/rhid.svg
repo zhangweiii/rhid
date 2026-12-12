@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <title>RHID</title>
+  <desc>A front-facing compact dark keyboard with muted keys, a blue spacebar, a lilac return key, wireless arcs above, and a pale pointer at the corner, each piece with a hard shadow.</desc>
+  <defs>
+    <linearGradient id="main" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#7aa2f7"/>
+      <stop offset="1" stop-color="#8faef6"/>
+    </linearGradient>
+  </defs>
+  <g transform="translate(256 256) scale(1.2) translate(-256 -256)">
+    <path d="M214 114 A 56 56 0 0 1 298 114" fill="none" stroke="#0e0e14" stroke-width="16" stroke-linecap="round" transform="translate(0 6)"/>
+    <path d="M214 114 A 56 56 0 0 1 298 114" fill="none" stroke="#bb9af7" stroke-width="16" stroke-linecap="round"/>
+    <path d="M184 86 A 96 96 0 0 1 328 86" fill="none" stroke="#0e0e14" stroke-width="16" stroke-linecap="round" transform="translate(0 6)"/>
+    <path d="M184 86 A 96 96 0 0 1 328 86" fill="none" stroke="url(#main)" stroke-width="16" stroke-linecap="round"/>
+
+    <rect x="68" y="152" width="376" height="236" rx="24" fill="#0e0e14" transform="translate(0 8)"/>
+    <rect x="68" y="152" width="376" height="236" rx="24" fill="#1a1b26" stroke="#414868" stroke-width="3"/>
+
+    <g fill="#414868">
+      <rect x="94"  y="180" width="46" height="44" rx="10"/>
+      <rect x="150" y="180" width="46" height="44" rx="10"/>
+      <rect x="206" y="180" width="46" height="44" rx="10"/>
+      <rect x="262" y="180" width="46" height="44" rx="10"/>
+      <rect x="318" y="180" width="46" height="44" rx="10"/>
+      <rect x="374" y="180" width="44" height="44" rx="10"/>
+      <rect x="94"  y="236" width="60" height="44" rx="10"/>
+      <rect x="164" y="236" width="46" height="44" rx="10"/>
+      <rect x="220" y="236" width="46" height="44" rx="10"/>
+      <rect x="276" y="236" width="46" height="44" rx="10"/>
+      <rect x="94"  y="292" width="54" height="44" rx="10"/>
+      <rect x="364" y="292" width="54" height="44" rx="10"/>
+    </g>
+    <rect x="332" y="236" width="86" height="44" rx="10" fill="#0e0e14" transform="translate(0 5)"/>
+    <rect x="332" y="236" width="86" height="44" rx="10" fill="#bb9af7"/>
+    <rect x="158" y="292" width="196" height="44" rx="10" fill="#0e0e14" transform="translate(0 5)"/>
+    <rect x="158" y="292" width="196" height="44" rx="10" fill="url(#main)"/>
+
+    <path d="M332 288 L358 394 L382 368 L404 402 L426 388 L404 354 L436 344 Z"
+          fill="#0e0e14" stroke="#0e0e14" stroke-width="12" stroke-linejoin="round"
+          transform="translate(0 8)"/>
+    <path d="M332 288 L358 394 L382 368 L404 402 L426 388 L404 354 L436 344 Z"
+          fill="#c0caf5" stroke="#c0caf5" stroke-width="12" stroke-linejoin="round"/>
+  </g>
+</svg>

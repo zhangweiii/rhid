@@ -6,14 +6,14 @@
 
 ## 启动
 
-**[0.5.0 Beta 2](https://github.com/zhangweiii/rhid/releases/tag/v0.5.0-beta.2) 提供 Linux、macOS 和 Windows 下载，需要同版本的 v8 固件。** 桌面端已内置 v8 固件与纯 Rust 烧录能力（单二进制，无需额外携带固件目录或 `esptool`）。若板子仍在运行较早的固件，先完全退出旧版 RHID，再用新版的安装入口更新桥接板。新版不会自动烧录。未识别到 RHID3 协议时，应用会在约两秒后释放串口并显示「重新检测」。升级前请保留原有桌面包和固件包。
+**[0.5.0 Beta 3](https://github.com/zhangweiii/rhid/releases/tag/v0.5.0-beta.3) 提供 Linux、macOS 和 Windows 下载，需要同版本的 v8 固件。** 桌面端已内置 v8 固件与纯 Rust 烧录能力（单二进制，无需额外携带固件目录或 `esptool`）。若板子仍在运行较早的固件，先完全退出旧版 RHID，再用新版的安装入口更新桥接板。新版不会自动烧录。未识别到 RHID3 协议时，应用会在约两秒后释放串口并显示「重新检测」。升级前请保留原有桌面包和固件包。
 
 ### 安装
 
 **Linux（x64 / ARM64，同时支持 Wayland 与 X11）** 一行命令安装到应用启动器和 `~/.local/bin/rhid`：
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/zhangweiii/rhid/v0.5.0-beta.2/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/zhangweiii/rhid/v0.5.0-beta.3/install.sh | sh
 ```
 
 安装完成后，直接在应用启动器中搜索 **RHID** 打开，或在终端运行 `rhid`；升级只需重新执行上述命令，卸载运行 `rhid --uninstall`。也可以从 [GitHub Releases](https://github.com/zhangweiii/rhid/releases) 手动下载对应架构的 `.tar.gz`，解压出单个 `rhid` 文件直接运行 `./rhid`，或运行 `./rhid --install` 完成桌面集成。

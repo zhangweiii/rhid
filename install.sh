@@ -62,6 +62,7 @@ if [ "$UNINSTALL" -eq 1 ]; then
     fi
     DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
     rm -f "$DATA_HOME/applications/rhid.desktop" \
+          "$DATA_HOME/icons/hicolor/scalable/apps/rhid.svg" \
           "$DATA_HOME/icons/hicolor/256x256/apps/rhid.png" \
           "$BIN"
     echo "已卸载 RHID（配置文件保留在 ~/.config/org.rhid.desktop）。"

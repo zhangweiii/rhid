@@ -43,7 +43,7 @@ def macos_bundle(root, binary):
         for size in [16, 32, 128, 256, 512]:
             for scale, suffix in [(1, ""), (2, "@2x")]:
                 path = icons / f"icon_{size}x{size}{suffix}.png"
-                subprocess.run(["sips", "-Z", str(size * scale), "src-tauri/icons/icon.png",
+                subprocess.run(["sips", "-Z", str(size * scale), "src-tauri/icons/macos.png",
                                 "--out", path], check=True, stdout=subprocess.DEVNULL)
         subprocess.run(["iconutil", "-c", "icns", icons, "-o", resources / "RHID.icns"], check=True)
     return resources

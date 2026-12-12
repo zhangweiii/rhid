@@ -15,6 +15,8 @@ use std::{
 #[cfg(target_os = "linux")]
 const ICON_PNG: &[u8] = include_bytes!("../icons/icon.png");
 #[cfg(target_os = "linux")]
+const ICON_SVG: &[u8] = include_bytes!("../icons/rhid.svg");
+#[cfg(target_os = "linux")]
 const UDEV_RULE_PATH: &str = "/etc/udev/rules.d/70-rhid.rules";
 #[cfg(target_os = "linux")]
 const UDEV_RULES: &str = concat!(
@@ -219,7 +221,8 @@ fn run_pkexec_udev() -> GrantResult {
 struct Paths {
     bin: PathBuf,
     desktop: PathBuf,
-    icon: PathBuf,
+    icon_png: PathBuf,
+    icon_svg: PathBuf,
     applications_dir: PathBuf,
     icon_theme_dir: PathBuf,
 }
@@ -244,7 +247,8 @@ impl Paths {
         Self {
             bin: home.join(".local/bin/rhid"),
             desktop: applications_dir.join("rhid.desktop"),
-            icon: icon_theme_dir.join("256x256/apps/rhid.png"),
+            icon_png: icon_theme_dir.join("256x256/apps/rhid.png"),
+            icon_svg: icon_theme_dir.join("scalable/apps/rhid.svg"),
             applications_dir,
             icon_theme_dir,
         }
@@ -261,7 +265,7 @@ pub fn install() -> io::Result<()> {
         println!("RHID 已安装：");
         println!("  可执行文件：{}", paths.bin.display());
         println!("  应用启动器：{}", paths.desktop.display());
-        println!("  应用图标：  {}", paths.icon.display());
+        println!("  应用图标：  {}", paths.icon_svg.display());
         if let Some(bin_dir) = paths.bin.parent()
             && !in_path(bin_dir)
         {
@@ -340,7 +344,10 @@ fn install_into(source_exe: &Path, paths: &Paths) -> io::Result<()> {
     if let Some(parent) = paths.bin.parent() {
         fs::create_dir_all(parent)?;
     }
-    if let Some(parent) = paths.icon.parent() {
+    if let Some(parent) = paths.icon_png.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    if let Some(parent) = paths.icon_svg.parent() {
         fs::create_dir_all(parent)?;
     }
     fs::create_dir_all(&paths.applications_dir)?;
@@ -356,7 +363,8 @@ fn install_into(source_exe: &Path, paths: &Paths) -> io::Result<()> {
         fs::set_permissions(&paths.bin, fs::Permissions::from_mode(0o755))?;
     }
 
-    write_atomic(&paths.icon, ICON_PNG)?;
+    write_atomic(&paths.icon_png, ICON_PNG)?;
+    write_atomic(&paths.icon_svg, ICON_SVG)?;
     write_atomic(&paths.desktop, desktop_entry(&paths.bin).as_bytes())?;
     Ok(())
 }
@@ -364,7 +372,7 @@ fn install_into(source_exe: &Path, paths: &Paths) -> io::Result<()> {
 #[cfg(target_os = "linux")]
 fn uninstall_from(paths: &Paths) -> io::Result<bool> {
     let mut removed = false;
-    for path in [&paths.desktop, &paths.icon, &paths.bin] {
+    for path in [&paths.desktop, &paths.icon_svg, &paths.icon_png, &paths.bin] {
         match fs::remove_file(path) {
             Ok(()) => removed = true,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
@@ -516,7 +524,8 @@ mod tests {
             fs::metadata(&paths.bin).unwrap().permissions().mode() & 0o111,
             0o111
         );
-        assert_eq!(fs::read(&paths.icon).unwrap(), ICON_PNG);
+        assert_eq!(fs::read(&paths.icon_png).unwrap(), ICON_PNG);
+        assert_eq!(fs::read(&paths.icon_svg).unwrap(), ICON_SVG);
         let desktop = fs::read_to_string(&paths.desktop).unwrap();
         assert!(desktop.contains(&format!("Exec={}\n", escape_exec_arg(&paths.bin))));
         assert!(desktop.contains("Icon=rhid\n"));
@@ -527,7 +536,8 @@ mod tests {
 
         assert!(uninstall_from(&paths).unwrap());
         assert!(!paths.bin.exists());
-        assert!(!paths.icon.exists());
+        assert!(!paths.icon_png.exists());
+        assert!(!paths.icon_svg.exists());
         assert!(!paths.desktop.exists());
         assert!(!uninstall_from(&paths).unwrap());
 

@@ -3240,7 +3240,7 @@ dependencies = [
 
 [[package]]
 name = "rhid"
-version = "0.5.0-beta.2"
+version = "0.5.0-beta.3"
 dependencies = [
  "futures-util",
  "gtk",
@@ -3261,7 +3261,7 @@ dependencies = [
 
 [[package]]
 name = "rhid-bridge"
-version = "0.5.0-beta.2"
+version = "0.5.0-beta.3"
 dependencies = [
  "espflash",
  "flate2",
@@ -3280,7 +3280,7 @@ dependencies = [
 
 [[package]]
 name = "rhid-core"
-version = "0.5.0-beta.2"
+version = "0.5.0-beta.3"
 dependencies = [
  "serde",
 ]
