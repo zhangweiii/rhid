@@ -24,3 +24,7 @@ xcuserdata/
 *.p12
 *.mobileprovision
 *.provisionprofile
+
+# Rust and Tauri
+/target/
+/src-tauri/gen/

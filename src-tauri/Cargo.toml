@@ -1,0 +1,30 @@
+[package]
+name = "rhid"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[build-dependencies]
+tauri-build = "2"
+
+[dependencies]
+tokio = { version = "1", features = ["time", "sync"] }
+rhid-core.workspace = true
+semver = "1"
+rhid-bridge.workspace = true
+serde_json.workspace = true
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-single-instance = "2"
+tauri-plugin-global-shortcut = "2"
+tauri-plugin-opener = "2"
+ureq = { version = "3", default-features = false, features = ["rustls"] }
+serde.workspace = true
+
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = "5"
+futures-util = "0.3"
+gtk = "0.19"

@@ -1,0 +1,5 @@
+{
+  "identifier": "panel",
+  "windows": ["main"],
+  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
+}

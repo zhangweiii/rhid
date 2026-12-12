@@ -3,6 +3,7 @@
 #include <NimBLEHIDDevice.h>
 #include <atomic>
 #include "version.h"
+#include "transport.h"
 #include "nimble/porting/nimble/include/nimble/nimble_port.h"
 #include "nimble/nimble/host/include/host/ble_hs.h"
 #include "nimble/nimble/host/include/host/ble_store.h"
@@ -32,6 +33,7 @@ struct Peer {
     unsigned subscriptions = 0;
     bool encrypted = false;
     bool closing = false;
+    uint32_t retryAt = 0;
     std::string address;
     std::string name;
     bool nameRequested = false;
@@ -45,6 +47,7 @@ static Peer peers[CONFIG_BT_NIMBLE_MAX_CONNECTIONS];
 static NimBLEAddress bonds[CONFIG_BT_NIMBLE_MAX_BONDS];
 static int bondCount;
 static Peer* active;
+static wire::Stream stream;
 static uint32_t nextToken, lastPing;
 static uint8_t keyState[8], mouseState[4];
 
@@ -133,7 +136,23 @@ static void queryName(Peer* peer) {
             nameReply[nameReplySize++] = digits[c & 15];
         }
     }
-    nameReply[nameReplySize++] = '\n';
+    wire::finish(nameReply, nameReplySize);
+}
+
+// A failed termination request is retried until onDisconnect clears the slot.
+// After a failed release, also try to neutralize reports before retrying.
+static void closePeer(Peer& peer) {
+    peer.closing = true;
+    peer.wakeKind = WakeKind::none;
+    const bool requested = NimBLEDevice::getServer()->disconnect(peer.handle);
+    peer.retryAt = millis() + (requested ? 1500 : 200);
+}
+
+static void retryClose(Peer& peer) {
+    const uint8_t zero[8] = {};
+    if (peer.encrypted && (peer.subscriptions & 1)) keyboard->notify(zero, 8, peer.handle);
+    if (peer.encrypted && (peer.subscriptions & 2)) mouse->notify(zero, 4, peer.handle);
+    closePeer(peer);
 }
 
 static void finishWake(Peer& peer) {
@@ -150,8 +169,7 @@ static void finishWake(Peer& peer) {
         ok = keyboard->notify(up, sizeof(up), peer.handle);
     }
     if (!ok) {
-        peer.closing = true;
-        NimBLEDevice::getServer()->disconnect(peer.handle);
+        closePeer(peer);
     }
 }
 
@@ -159,14 +177,14 @@ static void releaseInputs() {
     if (!active) return;
     Peer* old = active;
     active = nullptr;
+    stream.begin(0);
     memset(keyState, 0, sizeof(keyState));
     memset(mouseState, 0, sizeof(mouseState));
     const auto mask = old->ready();
     const bool keys = !(mask & 1) || keyboard->notify(keyState, sizeof(keyState), old->handle);
     const bool buttons = !(mask & 2) || mouse->notify(mouseState, sizeof(mouseState), old->handle);
     if (!keys || !buttons) {
-        old->closing = true;
-        NimBLEDevice::getServer()->disconnect(old->handle);
+        closePeer(*old);
     }
 }
 
@@ -191,12 +209,19 @@ class ConnectionEvents : public NimBLEServerCallbacks {
     }
     void onAuthenticationComplete(NimBLEConnInfo& info) override {
         if (auto* peer = findPeer(info.getConnHandle())) {
-            peer->encrypted = info.isEncrypted();
             peer->address = info.getIdAddress().toString();
+            // Reject encrypted peers absent from NimBLE's live bond list.
+            // This callback cannot confirm that NVS persisted the keys.
+            refreshBonds();
+            bool stored = false;
+            for (int i = 0; i < bondCount; ++i) {
+                if (sameAddress(peer->address, bonds[i].toString().c_str())) stored = true;
+            }
+            peer->encrypted = info.isEncrypted() && stored;
+            if (info.isEncrypted() && !stored) closePeer(*peer);
             if (peer == active && !peer->encrypted) releaseInputs();
             if (!peer->encrypted) peer->wakeKind = WakeKind::none;
         }
-        refreshBonds();
         // 配对写入解析列表时 ble_hs_pvcy_add_entry 会暂停广播，认证结束后需恢复。
         if (NimBLEDevice::getServer()->getConnectedCount() < CONFIG_BT_NIMBLE_MAX_CONNECTIONS)
             NimBLEDevice::startAdvertising();
@@ -249,29 +274,10 @@ int __wrap_ble_store_delete_csfc(const struct ble_store_key_csfc* key) {
 
 class DeviceEvents : public NimBLEDeviceCallbacks {
     int onStoreStatus(struct ble_store_status_event* event, void* arg) override {
-        if (event->event_code != BLE_STORE_EVENT_OVERFLOW) {
-            return ble_store_util_status_rr(event, arg);
-        }
-        // RPA/CSFC 辅助缓存满时直接放弃写入，避免 NimBLE 默认淘汰策略误删已配对设备。
-        if (event->overflow.obj_type == BLE_STORE_OBJ_TYPE_PEER_ADDR ||
-            event->overflow.obj_type == BLE_STORE_OBJ_TYPE_CSFC) {
-            return BLE_HS_ESTORE_CAP;
-        }
-        // NimBLE 在广播期间调用 ble_gap_unpair 淘汰旧记录会返回 BLE_HS_EBUSY，需先暂停广播。
-        const bool wasAdvertising = NimBLEDevice::getAdvertising()->isAdvertising();
-        if (wasAdvertising) NimBLEDevice::stopAdvertising();
-        int rc;
-        if (event->overflow.obj_type == BLE_STORE_OBJ_TYPE_OUR_SEC ||
-            event->overflow.obj_type == BLE_STORE_OBJ_TYPE_PEER_SEC) {
-            rc = ble_gap_unpair_oldest_except(&event->overflow.value->sec.peer_addr);
-        } else {
-            rc = ble_store_util_status_rr(event, arg);
-        }
-        if (wasAdvertising && NimBLEDevice::getServer()->getConnectedCount() < CONFIG_BT_NIMBLE_MAX_CONNECTIONS) {
-            NimBLEDevice::startAdvertising();
-        }
-        refreshBonds();
-        return rc;
+        // Never evict a bond to make space, even for an auxiliary CCCD.
+        if (event->event_code == BLE_STORE_EVENT_FULL ||
+            event->event_code == BLE_STORE_EVENT_OVERFLOW) return BLE_HS_ESTORE_CAP;
+        return ble_store_util_status_rr(event, arg);
     }
 };
 
@@ -284,8 +290,10 @@ class ReportEvents : public NimBLECharacteristicCallbacks {
         else {
             if (peer == active && (peer->subscriptions & bit)) releaseInputs();
             peer->subscriptions &= ~bit;
+            // Once notifications are disabled a wake release cannot be
+            // guaranteed. End the connection rather than leave a held key.
             if ((bit == 1 && peer->wakeKind == WakeKind::key) ||
-                (bit == 2 && peer->wakeKind == WakeKind::mouse)) peer->wakeKind = WakeKind::none;
+                (bit == 2 && peer->wakeKind == WakeKind::mouse)) closePeer(*peer);
         }
     }
     void onRead(NimBLECharacteristic* report, NimBLEConnInfo& info) override {
@@ -296,18 +304,9 @@ class ReportEvents : public NimBLECharacteristicCallbacks {
     }
 };
 
-static Peer* singlePeer() {
-    Peer* only = nullptr;
-    for (auto& peer : peers) {
-        if (!peer.token) continue;
-        if (only) return nullptr;
-        only = &peer;
-    }
-    return only;
-}
-
 static void status() {
-    const size_t limit = sizeof(reply) - sizeof(nameReply);
+    // Keep the entire name frame separate, including at maximum status length.
+    constexpr size_t limit = sizeof(reply) - sizeof(nameReply) - wire::trailerSize;
     auto append = [&](int written) {
         if (written > 0) {
             const size_t space = replySize < limit ? limit - 1 - replySize : 0;
@@ -315,8 +314,9 @@ static void status() {
         }
     };
     replySize = 0;
-    append(snprintf(reply, limit, "RHIDV " RHID_FIRMWARE_REVISION "\nRHID2 %lu",
-                    (unsigned long)(active ? active->token : 0)));
+    append(snprintf(reply, limit, "RHID3 " RHID_FIRMWARE_REVISION " %lu %lu %lu",
+                    (unsigned long)(active ? active->token : 0),
+                    (unsigned long)stream.epoch, (unsigned long)stream.sequence));
     for (size_t i = 0; i < CONFIG_BT_NIMBLE_MAX_CONNECTIONS; ++i) {
         const auto& p = peers[i];
         if (p.token) {
@@ -324,37 +324,28 @@ static void status() {
                             unsigned(i + 1), (unsigned long)p.token, p.ready(), p.address.c_str()));
         }
     }
-    append(snprintf(reply + replySize, limit - replySize, "\nRHIDB"));
+    append(snprintf(reply + replySize, limit - replySize, " |"));
     for (int i = 0; i < bondCount; ++i) {
         append(snprintf(reply + replySize, limit - replySize, " %.17s", bonds[i].toString().c_str()));
     }
-    // 旧版 Mac 客户端在恰好一台设备连接时仍可使用。
-    const Peer* only = singlePeer();
-    append(snprintf(reply + replySize, limit - replySize, "\nRHID1 %u %lu %u\n",
-                    only ? only->ready() : 0, (unsigned long)(only ? only->token : 0),
-                    unsigned(only && active == only)));
+    wire::finish(reply, replySize);
 }
 
-static void arm(Peer* peer) {
+static void arm(Peer* peer, uint32_t epoch) {
     releaseInputs();
     if (peer) finishWake(*peer);
     if (peer && peer->ready()) {
         lastPing = millis();
         active = peer;
+        stream.begin(epoch);
     }
     status();
-}
-
-static int hexDigit(char value) {
-    if (value >= '0' && value <= '9') return value - '0';
-    if (value >= 'A' && value <= 'F') return value - 'A' + 10;
-    return -1;
 }
 
 static void unpair(const char* hex) {
     uint8_t bytes[6];
     for (size_t i = 0; i < 6; ++i) {
-        const int hi = hexDigit(hex[i * 2]), lo = hexDigit(hex[i * 2 + 1]);
+        const int hi = wire::digit(hex[i * 2]), lo = wire::digit(hex[i * 2 + 1]);
         if (hi < 0 || lo < 0) return;
         bytes[i] = (hi << 4) | lo;
     }
@@ -364,22 +355,21 @@ static void unpair(const char* hex) {
     for (auto& peer : peers) {
         if (peer.token && sameAddress(peer.address, target)) {
             if (&peer == active) releaseInputs();
-            peer.wakeKind = WakeKind::none;
+            finishWake(peer);
         }
     }
     refreshBonds();
     // NimBLE 在广播进行期间调用 ble_gap_unpair 清除含 IRK 的配对会返回 BLE_HS_EBUSY，需先暂停广播。
     const bool wasAdvertising = NimBLEDevice::getAdvertising()->isAdvertising();
     if (wasAdvertising) NimBLEDevice::stopAdvertising();
-    bool deleted = false;
     for (int i = 0; i < bondCount; ++i) {
         if (sameAddress(bonds[i].toString(), target)) {
-            if (NimBLEDevice::deleteBond(bonds[i])) deleted = true;
+            NimBLEDevice::deleteBond(bonds[i]);
         }
     }
     for (auto& peer : peers) {
         if (peer.token && !peer.closing && sameAddress(peer.address, target)) {
-            if (NimBLEDevice::getServer()->disconnect(peer.handle) || deleted) peer.closing = true;
+            closePeer(peer);
         }
     }
     if (wasAdvertising && NimBLEDevice::getServer()->getConnectedCount() < CONFIG_BT_NIMBLE_MAX_CONNECTIONS) {
@@ -390,35 +380,39 @@ static void unpair(const char* hex) {
 }
 
 static void handleLine(const char* line, size_t size) {
-    if (size == 1) {
-        switch (line[0]) {
-            case 'P': lastPing = millis(); status(); break;
-            case '?': status(); break;
-            case 'A': arm(singlePeer()); break;
-            case 'R': releaseInputs(); break;
-        }
+    if (size == 1 && line[0] == '?') {
+        status();
         return;
     }
-    if (line[0] == 'U' && size == 13) {
+    if (!wire::valid(line, size)) {
+        releaseInputs();
+        status();
+        return;
+    }
+    size -= 5;
+    const char kind = line[0];
+    if (kind == 'R' && size == 9) {
+        if (stream.matches(line + 1)) releaseInputs();
+        return;
+    }
+    if (kind == 'U' && size == 13) {
         unpair(line + 1);
         return;
     }
-    if ((line[0] == 'A' || line[0] == 'D' || line[0] == 'N') && size == 9) {
-        uint32_t token = 0;
-        for (size_t i = 1; i < size; ++i) {
-            const int digit = hexDigit(line[i]);
-            if (digit < 0) return;
-            token = (token << 4) | digit;
-        }
+    if ((kind == 'A' && size == 17) || ((kind == 'D' || kind == 'N') && size == 9)) {
+        uint32_t token;
+        if (!wire::hex(line + 1, 8, token)) return;
         Peer* selected = nullptr;
         for (auto& peer : peers) if (token && peer.token == token) selected = &peer;
-        if (line[0] == 'N') { queryName(selected); return; }
-        if (line[0] == 'A') {
-            arm(selected);
+        if (kind == 'N') { queryName(selected); return; }
+        if (kind == 'A') {
+            uint32_t epoch;
+            if (wire::hex(line + 9, 8, epoch) && epoch) arm(selected, epoch);
         } else {
-            if (selected && !selected->closing) {
+            if (selected) {
                 if (selected == active) releaseInputs();
-                selected->closing = NimBLEDevice::getServer()->disconnect(selected->handle);
+                finishWake(*selected);
+                closePeer(*selected);
             }
             status();
         }
@@ -428,7 +422,7 @@ static void handleLine(const char* line, size_t size) {
     if (line[0] == 'W' && ((size == 10 && line[1] == 'M') || (size == 14 && line[1] == 'K'))) {
         uint32_t token = 0;
         for (size_t i = 2; i < 10; ++i) {
-            const int digit = hexDigit(line[i]);
+            const int digit = wire::digit(line[i]);
             if (digit < 0) return;
             token = (token << 4) | digit;
         }
@@ -442,13 +436,12 @@ static void handleLine(const char* line, size_t size) {
                 selected->wakeKind = WakeKind::mouse;
                 selected->wakeUntil = millis() + 40;
             } else {
-                selected->closing = true;
-                NimBLEDevice::getServer()->disconnect(selected->handle);
+                closePeer(*selected);
             }
         } else {
             if (!(selected->ready() & 1)) return;
-            int mhi = hexDigit(line[10]), mlo = hexDigit(line[11]);
-            int uhi = hexDigit(line[12]), ulo = hexDigit(line[13]);
+            int mhi = wire::digit(line[10]), mlo = wire::digit(line[11]);
+            int uhi = wire::digit(line[12]), ulo = wire::digit(line[13]);
             if (mhi < 0 || mlo < 0 || uhi < 0 || ulo < 0) return;
             const uint8_t mod = (mhi << 4) | mlo;
             const uint8_t usage = (uhi << 4) | ulo;
@@ -458,35 +451,38 @@ static void handleLine(const char* line, size_t size) {
                 selected->wakeKind = WakeKind::key;
                 selected->wakeUntil = millis() + 30;
             } else {
-                selected->closing = true;
-                NimBLEDevice::getServer()->disconnect(selected->handle);
+                closePeer(*selected);
             }
         }
         return;
     }
     if (!active) return;
-    const unsigned mask = active->ready();
-    const bool isKey = line[0] == 'K' && size == 17 && (mask & 1);
-    const bool isMouse = line[0] == 'M' && size == 9 && (mask & 2);
-    if (!isKey && !isMouse) return;
-    uint8_t bytes[8];
-    const size_t count = (size - 1) / 2;
-    for (size_t i = 0; i < count; ++i) {
-        int hi = hexDigit(line[1 + i * 2]), lo = hexDigit(line[2 + i * 2]);
-        if (hi < 0 || lo < 0) return;
-        bytes[i] = (hi << 4) | lo;
-    }
-    auto* report = isKey ? keyboard : mouse;
-    if (!report->notify(bytes, count, active->handle)) {
+    uint8_t bytes[9] = {};
+    if (!stream.accept(line, size, bytes)) {
         releaseInputs();
+        status();
         return;
     }
-    if (isKey) memcpy(keyState, bytes, sizeof(keyState));
-    else mouseState[0] = bytes[0];  // 读取状态时不重放相对移动或滚轮。
-
+    if (kind == 'P') {
+        if (memcmp(bytes, keyState, 8) || bytes[8] != mouseState[0]) releaseInputs();
+        else lastPing = millis();
+        status();
+        return;
+    }
+    const bool isKey = kind == 'K';
+    auto* report = isKey ? keyboard : mouse;
+    if (!(active->ready() & (isKey ? 1 : 2)) ||
+        !report->notify(bytes, isKey ? 8 : 4, active->handle)) {
+        releaseInputs();
+        status();
+        return;
+    }
+    if (isKey) memcpy(keyState, bytes, 8);
+    else mouseState[0] = bytes[0];
 }
 
 void setup() {
+    Serial.setRxBufferSize(1024);
     Serial.setTxBufferSize(768);
     Serial.begin(115200);
     NimBLEDevice::init("XIAO RHID");
@@ -523,20 +519,22 @@ void setup() {
 }
 
 static void pollSerial(ble_npl_event*) {
-    static char line[17];
+    static char line[64];
     static size_t used;
     static bool overflow;
     if (active && millis() - lastPing > 1200)
         releaseInputs();
     const uint32_t now = millis();
     for (auto& peer : peers) {
+        if (peer.closing && int32_t(now - peer.retryAt) >= 0) retryClose(peer);
         if (peer.wakeKind != WakeKind::none && int32_t(now - peer.wakeUntil) >= 0)
             finishWake(peer);
     }
     for (size_t i = 0; i < inputSize; ++i) {
         const int c = inputBatch[i];
         if (c == '\n') {
-            if (!overflow && used) handleLine(line, used);
+            if (overflow) { releaseInputs(); status(); }
+            else if (used) handleLine(line, used);
             used = 0;
             overflow = false;
         } else if (used < sizeof(line)) {
@@ -558,8 +556,12 @@ void loop() {
             nameReplySize = 0;
         }
         if (replySize) {
-            Serial.write(reinterpret_cast<const uint8_t*>(reply), replySize);
-            replySize = 0;
+            const size_t sent = Serial.write(reinterpret_cast<const uint8_t*>(reply), replySize);
+            if (sent < replySize) {
+                // Discard an incomplete status, terminate it for the next decoder pass.
+                reply[0] = '\n';
+                replySize = 1;
+            } else replySize = 0;
         }
         inputSize = 0;
         while (inputSize < sizeof(inputBatch) && Serial.available()) inputBatch[inputSize++] = Serial.read();

@@ -18,7 +18,7 @@ images = {
 out = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("dist/RHID-XIAO-ESP32S3.zip")
 revision = re.search(r'^#define RHID_FIRMWARE_REVISION "([1-9][0-9]{0,8})"$',
                      Path("firmware/version.h").read_text(), re.MULTILINE)
-if not revision or f"RHIDV {revision[1]}\nRHID2 ".encode() not in images["0x10000"].read_bytes():
+if not revision or f"RHID3 {revision[1]} ".encode() not in images["0x10000"].read_bytes():
     sys.exit("固件镜像与 version.h 的版本不一致，请重新构建固件。")
 out.parent.mkdir(parents=True, exist_ok=True)
 with ZipFile(out.with_suffix(".tmp"), "w", compression=ZIP_DEFLATED) as archive:

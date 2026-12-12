@@ -1,63 +1,45 @@
-MACOSX_DEPLOYMENT_TARGET := 13.0
-export MACOSX_DEPLOYMENT_TARGET
-BUILD := .build
-FIRMWARE_ZIP ?= $(BUILD)/RHID-XIAO-ESP32S3.zip
-ESPTOOL_CACHE ?= .build/esptool-4.9.0
-SPARKLE := .build/sparkle-2.10.1
-SPARKLE_FLAGS := -F $(SPARKLE) -framework Sparkle -Xlinker -rpath -Xlinker @executable_path/../Frameworks
+CARGO ?= cargo
+PYTHON ?= python3
 PIO ?= pio
-APP := $(BUILD)/RHID.app
-SWIFTC := xcrun swiftc -target $(shell uname -m)-apple-macosx$(MACOSX_DEPLOYMENT_TARGET) -module-cache-path $(BUILD)/swift-cache
-CORE := $(wildcard shared/*.swift)
-SOURCES := $(CORE) $(wildcard mac/*.swift)
+CARGO_TARGET_DIR ?= target
+export CARGO_TARGET_DIR
 
-.PHONY: app run test test-core
-app: $(APP)/Contents/_CodeSignature/CodeResources
+.PHONY: app desktop firmware run test lint test-serial test-wayland test-hyprland test-x11
+app: desktop firmware
+	$(PYTHON) tools/release/desktop.py
 
-$(SPARKLE)/.ready: tools/release/fetch-sparkle.sh
-	bash $< $(SPARKLE)
+desktop:
+	$(CARGO) build --locked --release -p rhid
 
-$(BUILD)/rhid-mac: $(SOURCES) Makefile $(SPARKLE)/.ready
-	@mkdir -p $(BUILD)
-	$(SWIFTC) -O $(SPARKLE_FLAGS) -Xlinker -rpath -Xlinker @executable_path/RHID.app/Contents/Frameworks $(SOURCES) -o $@
-
-$(BUILD)/AppIcon.icns: mac/AppMark.swift tools/icon/main.swift
-	@mkdir -p $(BUILD)
-	$(SWIFTC) $^ -o $(BUILD)/render-icon
-	$(BUILD)/render-icon $(BUILD)/AppIcon.iconset
-	iconutil -c icns $(BUILD)/AppIcon.iconset -o $@
-
-$(BUILD)/RHID-XIAO-ESP32S3.zip: firmware/main.cpp firmware/version.h platformio.ini tools/release/firmware.py
+firmware:
 	$(PIO) run -e xiao
-	python3 tools/release/firmware.py $@
+	$(PYTHON) tools/release/firmware.py
 
-$(APP)/Contents/_CodeSignature/CodeResources: $(BUILD)/rhid-mac $(BUILD)/AppIcon.icns mac/Info.plist $(FIRMWARE_ZIP) tools/release/embed-flasher.sh
-	@mkdir -p $(APP)/Contents/MacOS $(APP)/Contents/Resources
-	cp $(BUILD)/rhid-mac $(APP)/Contents/MacOS/RHID
-	cp $(BUILD)/AppIcon.icns $(APP)/Contents/Resources/
-	cp mac/Info.plist $(APP)/Contents/Info.plist
-	ditto $(SPARKLE)/Sparkle.framework $(APP)/Contents/Frameworks/Sparkle.framework
-	cp $(SPARKLE)/LICENSE $(APP)/Contents/Resources/Sparkle-LICENSE.txt
-	bash tools/release/embed-flasher.sh $(APP) $(FIRMWARE_ZIP) $(ESPTOOL_CACHE)
-	codesign --force --sign - $(APP)
+run:
+	$(CARGO) run --locked -p rhid
 
-run: app
-	open $(APP)
+test:
+	$(CARGO) test --workspace --locked
 
-test: test-core
-	@mkdir -p $(BUILD)
-	$(SWIFTC) $(CORE) mac/Accessibility.swift mac/MacSerialTransport.swift mac/MacInputCapture.swift mac/Shortcut.swift tests/main.swift -o $(BUILD)/rhid-tests
-	$(BUILD)/rhid-tests
-	$(SWIFTC) $(CORE) mac/USBPorts.swift mac/FirmwareInstaller.swift tests/firmware/main.swift -o $(BUILD)/rhid-flash-tests
-	$(BUILD)/rhid-flash-tests
+lint:
+	$(CARGO) fmt --all --check
+	$(CARGO) clippy --workspace --locked --all-targets -- -D warnings
+	for script in ui/*.js; do node --input-type=module --check < "$$script" || exit 1; done
 
-test-core:
-	@mkdir -p $(BUILD)
-	swiftc -module-cache-path $(BUILD)/swift-cache $(CORE) tests/core/main.swift -o $(BUILD)/rhid-core-tests
-	$(BUILD)/rhid-core-tests
+test-serial: desktop
+	$(PYTHON) tests/desktop/serial.py "$(CARGO_TARGET_DIR)/release/rhid"
 
-.PHONY: preview
-preview: $(SPARKLE)/.ready
-	@mkdir -p $(BUILD) docs
-	$(SWIFTC) $(SPARKLE_FLAGS) -Xlinker -rpath -Xlinker $(abspath $(SPARKLE)) $(filter-out mac/main.swift,$(SOURCES)) tools/preview/main.swift -o $(BUILD)/rhid-preview
-	$(BUILD)/rhid-preview docs/devices.png
+test-wayland: desktop
+	bash tests/desktop/wayland.sh "$(CARGO_TARGET_DIR)/release/rhid"
+
+test-hyprland: desktop
+	bash tests/desktop/hyprland.sh "$(CARGO_TARGET_DIR)/release/rhid"
+
+test-x11: desktop
+	RHID_TEST_X11=1 bash tests/desktop/wayland.sh "$(CARGO_TARGET_DIR)/release/rhid"
+
+.PHONY: test-transport
+test-transport:
+	mkdir -p .build
+	$(CXX) -std=c++11 -Wall -Wextra -Werror tests/firmware/transport.cpp -o .build/test-transport
+	.build/test-transport

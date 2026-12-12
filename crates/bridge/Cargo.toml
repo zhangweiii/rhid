@@ -1,0 +1,28 @@
+[package]
+name = "rhid-bridge"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+getrandom = "0.4"
+rhid-core.workspace = true
+tempfile = "3"
+serde_json.workspace = true
+serialport = "4.10"
+sdl3 = { version = "0.23", features = ["build-from-source-static"] }
+# The input process needs only SDL video, input events and the software renderer.
+sdl3-sys = { version = "0.7", features = [
+    "no-sdl-audio", "no-sdl-camera", "no-sdl-dialog", "no-sdl-gpu", "no-sdl-haptic",
+    "no-sdl-hidapi", "no-sdl-joystick", "no-sdl-power", "no-sdl-sensor", "no-sdl-tray",
+] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+sdl3 = { version = "0.23", features = ["raw-window-handle"] }
+raw-window-handle = {version="0.6",features=["std"]}
+wayland-backend = { version = "0.3", features = ["client_system"] }
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

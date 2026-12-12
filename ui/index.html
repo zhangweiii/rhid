@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>RHID</title>
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="panel.js"></script>
+</head>
+<body>
+  <header>
+    <img src="mark.svg" width="40" height="40" alt="">
+    <strong>RHID</strong>
+    <span id="connection" role="status">正在检测 USB</span>
+    <select id="ports" aria-label="USB 串口"></select>
+    <button id="settings">设置</button>
+  </header>
+  <main>
+    <div class="heading">
+      <h1>我的设备</h1>
+      <small id="firmware"></small>
+      <button id="reconnect" hidden>重新连接</button>
+      <button id="install" hidden></button>
+    </div>
+    <p id="progress" role="status" hidden></p>
+    <p id="notice" role="alert" hidden></p>
+    <section id="devices" aria-label="设备列表"></section>
+    <div id="empty">
+      <img src="mark.svg" width="64" height="64" alt="">
+      <h2 id="title">正在连接桥接板</h2>
+      <p id="hint"></p>
+    </div>
+  </main>
+  <footer>
+    <span><kbd>1</kbd> – <kbd>4</kbd> 选择设备</span>
+    <button id="update" hidden></button>
+    <span><kbd id="exitKey">F12</kbd> 返回本机</span>
+  </footer>
+  <dialog id="confirm" aria-labelledby="question">
+    <h2 id="question"></h2>
+    <p id="description"></p>
+    <form method="dialog"><button value="cancel" autofocus>取消</button><button class="danger" value="ok" id="proceed"></button></form>
+  </dialog>
+  <dialog id="device" aria-labelledby="deviceName">
+    <h2 id="deviceName"></h2>
+    <p id="address"></p>
+    <p id="deviceError" role="alert" hidden></p>
+    <label>本机别名 <input id="alias" type="text" maxlength="48" placeholder="留空使用蓝牙名称" autofocus></label>
+    <label>防休眠
+      <select id="wake">
+        <option value="off">关闭</option>
+        <option value="right_control">轻按右 Ctrl</option>
+        <option value="f16">轻按 F16</option>
+        <option value="mouse">微移鼠标</option>
+      </select>
+    </label>
+    <label id="interval">发送间隔
+      <select id="seconds">
+        <option value="30">30 秒</option>
+        <option value="60">1 分钟</option>
+        <option value="120">2 分钟</option>
+        <option value="180">3 分钟</option>
+        <option value="300">5 分钟</option>
+      </select>
+    </label>
+    <p>仅在设备在线、未受控制且已启用对应键鼠功能时发送。某些应用会响应这些按键。</p>
+    <form method="dialog"><button value="cancel">取消</button><button class="primary" value="ok">保存</button></form>
+  </dialog>
+  <dialog id="preferences" aria-labelledby="preferencesTitle">
+    <h2 id="preferencesTitle">设置</h2>
+    <nav id="tabs" aria-label="设置分类">
+      <button data-page="keys" aria-pressed="true">控制快捷键</button>
+      <button data-page="forward" aria-pressed="false">组合键转发</button>
+      <button data-page="general" aria-pressed="false">应用</button>
+    </nav>
+    <section id="keys">
+      <div id="bindings"></div>
+      <p id="prefixHint"></p>
+      <label id="globalRow" hidden><span id="globalLabel">向 Wayland 桌面申请全局快捷键</span> <input id="global" type="checkbox"></label>
+      <p id="shortcut" role="status"></p>
+    </section>
+    <section id="forward" hidden>
+      <label id="grabRow">请求接管系统快捷键 <input id="grab" type="checkbox"></label>
+      <p id="grabHint">普通按键默认转发。接管请求作用于整个控制窗口，桌面仍可能保留部分快捷键。可选其他本机按键来发送这些组合。</p>
+      <div class="presets" id="presets"></div>
+      <div class="route headings"><span>转发</span><span>本机按下</span><span></span><span>发送到设备</span></div>
+      <div id="rules"></div>
+      <button id="addRule">＋ 添加组合键</button>
+      <p>取消勾选会屏蔽这组按键，删除规则会恢复默认转发。<span id="grabRuleHint">设置原样转发时会同时申请接管，可手动关闭。</span></p>
+    </section>
+    <section id="general" hidden>
+      <div class="heading"><strong id="version">RHID</strong><button id="check">检查更新</button></div>
+      <label>每天向 GitHub 检查一次正式版 <input id="autoCheck" type="checkbox"></label>
+      <p id="releaseNote" role="status"></p>
+    </section>
+    <p id="settingsError" role="alert"></p>
+    <form method="dialog"><button id="quit" type="button">退出 RHID</button><button value="cancel">取消</button><button class="primary" value="ok">保存</button></form>
+  </dialog>
+  <dialog id="editor" aria-labelledby="editorTitle">
+    <h2 id="editorTitle"></h2>
+    <button id="record" aria-pressed="false">开始录制</button>
+    <p id="recordHint">点击录制，等提示后再按键。也可在下方手动选择。</p>
+    <div id="modifiers"></div>
+    <label>主键 <select id="mainKey"></select></label>
+    <p id="recordError" role="alert"></p>
+    <form method="dialog"><button id="clearKey" value="clear">清除</button><button value="cancel">取消</button><button class="primary" value="ok">确定</button></form>
+  </dialog>
+  <template id="peer">
+    <article>
+      <div class="slot"></div>
+      <div class="identity"><strong></strong><small></small></div>
+      <button class="control primary"></button>
+      <details>
+        <summary aria-label="设备操作">•••</summary>
+        <div>
+          <button class="configure">设备设置</button>
+          <button class="disconnect">断开连接</button>
+          <button class="unpair">删除配对</button>
+        </div>
+      </details>
+    </article>
+  </template>
+</body>
+</html>
