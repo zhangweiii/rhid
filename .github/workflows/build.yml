@@ -53,9 +53,15 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libudev-dev libwayland-dev libxkbcommon-dev libdecor-0-dev libegl1-mesa-dev libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxtst-dev libxss-dev libxkbcommon-x11-dev wayland-protocols sway grim dbus-daemon xwayland
       - if: matrix.target == 'linux-x64'
-        run: make lint
-      - run: cargo test --release --locked --workspace
-      - run: cargo build --locked --release -p rhid
+        run: |
+          make lint
+          sh -n install.sh
+      - env:
+          RHID_REQUIRE_EMBEDDED_FIRMWARE: '1'
+        run: cargo test --release --locked --workspace
+      - env:
+          RHID_REQUIRE_EMBEDDED_FIRMWARE: '1'
+        run: cargo build --locked --release -p rhid
       - run: python tools/release/desktop.py --target ${{ matrix.target }}
       - id: package
         shell: bash
@@ -73,6 +79,12 @@ jobs:
           name=RHID-${{ matrix.target }}
           tar -xzf "dist/${{ steps.package.outputs.version }}/$name.tar.gz" -C "$RUNNER_TEMP"
           binary="$RUNNER_TEMP/$name/rhid"
+          "$binary" --version
+          HOME="$RUNNER_TEMP/home" XDG_DATA_HOME="$RUNNER_TEMP/home/.local/share" "$binary" --install
+          test -x "$RUNNER_TEMP/home/.local/bin/rhid"
+          test -f "$RUNNER_TEMP/home/.local/share/applications/rhid.desktop"
+          HOME="$RUNNER_TEMP/home" XDG_DATA_HOME="$RUNNER_TEMP/home/.local/share" "$RUNNER_TEMP/home/.local/bin/rhid" --uninstall
+          test ! -e "$RUNNER_TEMP/home/.local/bin/rhid"
           python tests/desktop/serial.py "$binary"
           bash tests/desktop/wayland.sh "$binary"
           RHID_TEST_X11=1 bash tests/desktop/wayland.sh "$binary"

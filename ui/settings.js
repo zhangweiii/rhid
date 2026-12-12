@@ -8,6 +8,53 @@ let latest = null
 let timer
 let automatic = false
 let retryAt = 0
+let desktopState = null
+let grantingUsb = false
+
+function applyDesktopStatus(status) {
+  desktopState = status
+  const section = byId('linuxSection')
+  if (!status?.supported) {
+    section.hidden = true
+    return
+  }
+  section.hidden = false
+  byId('manualUsbCmd').textContent = status.manual_usb_command || ''
+  byId('desktopNote').textContent = status.installed
+    ? '已安装到 ~/.local/bin/rhid 与应用启动器'
+    : '将当前单文件安装到应用启动器与 ~/.local/bin'
+  byId('toggleDesktop').textContent = status.installed ? '移除启动器' : '添加到启动器'
+  byId('usbRuleNote').textContent = status.usb_rule
+    ? '已配置 udev 访问规则（插拔与重启永久生效）'
+    : '配置一次性 udev 规则以允许访问 XIAO ESP32S3'
+  byId('setupUsbRule').textContent = status.usb_rule ? '重新授权' : '授权 USB'
+}
+
+export async function refreshDesktopStatus(known) {
+  if (known) {
+    applyDesktopStatus(known)
+    return known
+  }
+  try {
+    const status = await invoke('desktop_status')
+    applyDesktopStatus(status)
+    return status
+  } catch {
+    return null
+  }
+}
+
+export async function requestUsbPermission() {
+  if (grantingUsb) return null
+  grantingUsb = true
+  try {
+    const result = await invoke('grant_usb_permission')
+    if (result?.status) applyDesktopStatus(result.status)
+    return result
+  } finally {
+    grantingUsb = false
+  }
+}
 
 async function checkRelease() {
   if (checking) return
@@ -46,6 +93,51 @@ function download() {
 check.onclick = () => latest ? download() : checkRelease()
 update.onclick = download
 byId('quit').onclick = () => invoke('quit')
+byId('toggleDesktop').onclick = async () => {
+  if (!desktopState?.supported) return
+  const button = byId('toggleDesktop')
+  const note = byId('linuxActionNote')
+  const run = async (command, doneText) => {
+    button.disabled = true
+    note.hidden = false
+    note.textContent = '正在处理…'
+    try {
+      const status = await invoke(command)
+      applyDesktopStatus(status)
+      note.textContent = doneText
+    } catch (error) {
+      note.textContent = '操作失败：' + String(error)
+    } finally {
+      button.disabled = false
+    }
+  }
+  if (desktopState.installed) {
+    confirmAction(
+      '移除桌面启动器？',
+      '将移除 ~/.local/bin/rhid、应用图标与启动器入口。用户配置文件会保留。',
+      '确认移除',
+      () => run('uninstall_desktop', '已移除应用启动器与 ~/.local/bin/rhid')
+    )
+  } else {
+    await run('install_desktop', '已添加到应用启动器，可直接搜索 RHID 打开')
+  }
+}
+byId('setupUsbRule').onclick = async () => {
+  const button = byId('setupUsbRule')
+  const note = byId('linuxActionNote')
+  button.disabled = true
+  note.hidden = false
+  note.textContent = '正在等待系统管理员认证…'
+  try {
+    const result = await requestUsbPermission()
+    if (result) note.textContent = result.message
+  } catch (error) {
+    note.textContent = '授权失败：' + String(error)
+  } finally {
+    button.disabled = false
+  }
+}
+refreshDesktopStatus()
 function open(id, save) {
   const dialog = byId(id)
   dialog.returnValue = ''

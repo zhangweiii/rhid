@@ -1,4 +1,5 @@
 import { byId, notify, send } from './bridge.js'
+import { refreshDesktopStatus } from './settings.js'
 
 const { invoke, Channel } = window.__TAURI__.core
 const preferences = byId('preferences')
@@ -326,6 +327,8 @@ export async function settings(prefs) {
   byId('global').checked = draft.global
   byId('autoCheck').checked = prefs.check_updates
   byId('settingsError').textContent = ''
+  byId('linuxActionNote').hidden = true
+  refreshDesktopStatus()
   renderBindings()
   renderRules()
   showPage('keys')

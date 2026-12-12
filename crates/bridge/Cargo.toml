@@ -4,7 +4,11 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[build-dependencies]
+flate2 = "1"
+
 [dependencies]
+espflash = { version = "4", default-features = false, features = ["serialport"] }
 getrandom = "0.4"
 rhid-core.workspace = true
 tempfile = "3"
@@ -23,6 +27,3 @@ raw-window-handle = {version="0.6",features=["std"]}
 wayland-backend = { version = "0.3", features = ["client_system"] }
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
-
-[target.'cfg(unix)'.dependencies]
-libc = "0.2"

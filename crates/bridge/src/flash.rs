@@ -1,60 +1,48 @@
 //! A flash job owns the USB connection until a matching board confirms its revision.
 use crate::usb::{self, Port};
+use espflash::{
+    Error as EspError,
+    connection::{Connection, ResetAfterOperation, ResetBeforeOperation},
+    flasher::Flasher,
+    image_format::Segment,
+    target::{Chip, DefaultProgressCallback},
+};
 use rhid_core::Firmware;
+use serialport::UsbPortInfo;
 use std::{
-    env, fs,
-    io::{self, Read, Seek, Write},
+    borrow::Cow,
+    io,
     path::PathBuf,
-    process::{Command, Stdio},
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 
-fn write_config(mut cfg: impl Write, id: &str) -> io::Result<()> {
-    // esptool 4.9 also uses connect_attempts for reopening the port after
-    // a write error. Only allow the initial sync attempts set on the CLI.
-    cfg.write_all(b"[esptool]\nconnect_attempts = 0\nopen_port_attempts = 1\n")?;
-    if id.starts_with("303a:1001:") {
-        // USB Serial/JTAG: the second open with --before no_reset can leave
-        // DTR and RTS asserted. An RTS-only reset then fails to boot flash.
-        // Deassert DTR (normal boot) before pulsing and releasing RTS.
-        // usbser.sys can require a DTR update to propagate each RTS change.
-        let sequence = if cfg!(windows) {
-            "D0|R1|D0|W0.15|R0|D0|W0.2"
-        } else {
-            "D0|R1|W0.15|R0|W0.2"
-        };
-        writeln!(cfg, "custom_hard_reset_sequence = {sequence}")?;
-    }
-    Ok(())
+#[cfg(rhid_embedded_firmware)]
+mod embedded {
+    include!(concat!(env!("OUT_DIR"), "/embedded_firmware.rs"));
 }
 
 #[derive(Clone)]
 pub struct Bundle {
-    dir: PathBuf,
-    tool: PathBuf,
     revision: u32,
+    segments: &'static [(u32, &'static [u8])],
 }
 
 impl Bundle {
     pub fn locate() -> Option<Self> {
-        let exe = env::current_exe().ok()?;
-        let root = exe.parent()?;
-        #[cfg(target_os = "macos")]
-        let root = root.parent()?.join("Resources");
-        let dir = root.join("flash");
-        let tool = dir.join(format!("esptool{}", env::consts::EXE_SUFFIX));
-        let revision = fs::read_to_string(dir.join("revision.txt"))
-            .ok()?
-            .trim()
-            .parse()
-            .ok()?;
-        (tool.is_file() && dir.join("flash_args").is_file()).then_some(Self {
-            dir,
-            tool,
-            revision,
-        })
+        #[cfg(rhid_embedded_firmware)]
+        {
+            Some(Self {
+                revision: embedded::REVISION,
+                segments: embedded::SEGMENTS,
+            })
+        }
+        #[cfg(not(rhid_embedded_firmware))]
+        {
+            None
+        }
     }
+
     pub fn offer(&self, port: &Port) -> Option<Firmware> {
         // A 2886 application port can disappear when switching to ROM. Do
         // not reset it or guess which newly enumerated device is the target.
@@ -66,67 +54,87 @@ impl Bundle {
         })
     }
 
-    fn run(&self, target: &Firmware, args: &[&str], timeout: Duration) -> io::Result<String> {
-        let mut cfg = tempfile::Builder::new().suffix(".cfg").tempfile()?;
-        write_config(&mut cfg, &target.id)?;
-        cfg.flush()?;
-        let mut cmd = Command::new(&self.tool);
-        cmd.current_dir(&self.dir)
-            .env("ESPTOOL_CFGFILE", cfg.path())
-            .env("ESPTOOL_OPEN_PORT_ATTEMPTS", "1")
-            .arg("--port")
-            .arg(port_name(target))
-            .args(args);
-        verify(target)?;
-        run_tool(cmd, timeout)
-    }
-
     fn write(&self, target: &Firmware) -> io::Result<()> {
-        let check = self.run(
-            target,
-            &[
-                "--before",
-                "default_reset",
-                "--connect-attempts",
-                "7",
-                "--chip",
-                "auto",
-                "--no-stub",
-                "--after",
-                "no_reset",
-                "chip_id",
-            ],
-            Duration::from_secs(30),
-        )?;
-        if !check.lines().any(|line| {
-            line.starts_with("Chip is ESP32-S3 (") || line.starts_with("Chip is ESP32-S3-PICO-1 (")
-        }) {
-            return Err(io::Error::other("芯片型号不符，未写入固件"));
-        }
-        self.run(
-            target,
-            &[
-                "--before",
-                "no_reset",
-                "--after",
-                "hard_reset",
-                "--connect-attempts",
-                "1",
-                "--chip",
-                "esp32s3",
-                "write_flash",
-                "@flash_args",
-            ],
-            Duration::from_secs(300),
-        )?;
+        verify(target)?;
+        let usb_info = usb_port_info(&target.id)
+            .ok_or_else(|| io::Error::other("无效的 USB 设备标识，未写入固件"))?;
+        let path = port_name(target);
+        let port = serialport::new(path.to_string_lossy(), 115_200)
+            .timeout(Duration::from_secs(3))
+            .open_native()
+            .map_err(|e| {
+                let err = io::Error::from(e);
+                if err.kind() == io::ErrorKind::PermissionDenied {
+                    io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "没有串口读写权限，请先在面板中授权访问 USB 桥接板",
+                    )
+                } else {
+                    io::Error::other(format!("无法打开串口：{err}"))
+                }
+            })?;
+
+        let connection = Connection::new(
+            port,
+            usb_info,
+            ResetAfterOperation::HardReset,
+            ResetBeforeOperation::DefaultReset,
+            115_200,
+        );
+        let mut flasher =
+            Flasher::connect(connection, true, true, false, Some(Chip::Esp32s3), None)
+                .map_err(map_flash_error)?;
+
+        let segments = padded_segments(self.segments);
+        flasher
+            .write_bins_to_flash(&segments, &mut DefaultProgressCallback)
+            .map_err(map_flash_error)?;
         Ok(())
     }
+}
+
+fn map_flash_error(error: EspError) -> io::Error {
+    match error {
+        EspError::ChipMismatch(..) => io::Error::other("芯片型号不符，未写入固件"),
+        other => io::Error::other(format!("写入固件失败：{other}")),
+    }
+}
+
+fn usb_port_info(id: &str) -> Option<UsbPortInfo> {
+    let mut parts = id.splitn(3, ':');
+    let vid = u16::from_str_radix(parts.next()?, 16).ok()?;
+    let pid = u16::from_str_radix(parts.next()?, 16).ok()?;
+    let serial = parts.next().filter(|s| !s.is_empty()).map(str::to_owned);
+    Some(UsbPortInfo {
+        vid,
+        pid,
+        serial_number: serial,
+        manufacturer: None,
+        product: None,
+    })
+}
+
+fn padded_segments(raw: &'static [(u32, &'static [u8])]) -> Vec<Segment<'static>> {
+    raw.iter()
+        .map(|&(addr, bytes)| {
+            let rem = bytes.len() % 4;
+            let data = if rem == 0 {
+                Cow::Borrowed(bytes)
+            } else {
+                let mut padded = Vec::with_capacity(bytes.len() + (4 - rem));
+                padded.extend_from_slice(bytes);
+                padded.resize(bytes.len() + (4 - rem), 0xFF);
+                Cow::Owned(padded)
+            };
+            Segment { addr, data }
+        })
+        .collect()
 }
 
 fn port_name(target: &Firmware) -> PathBuf {
     // Linux can provide a serial-specific path which disappears on removal.
     #[cfg(target_os = "linux")]
-    if let Ok(links) = fs::read_dir("/dev/serial/by-id") {
+    if let Ok(links) = std::fs::read_dir("/dev/serial/by-id") {
         let serial = target
             .id
             .splitn(3, ':')
@@ -140,7 +148,7 @@ fn port_name(target: &Firmware) -> PathBuf {
                     .to_string_lossy()
                     .replace(':', "_")
                     .contains(&serial)
-                && fs::canonicalize(entry.path())
+                && std::fs::canonicalize(entry.path())
                     .is_ok_and(|p| p == std::path::Path::new(&target.path))
             {
                 return entry.path();
@@ -148,72 +156,6 @@ fn port_name(target: &Firmware) -> PathBuf {
         }
     }
     PathBuf::from(&target.path)
-}
-
-// Redirect to files so neither progress output nor a tool's child process
-// inheriting a pipe can make the supervising thread wait forever.
-fn run_tool(mut cmd: Command, timeout: Duration) -> io::Result<String> {
-    let mut log = tempfile::tempfile()?;
-    cmd.stdin(Stdio::null())
-        .stdout(log.try_clone()?)
-        .stderr(log.try_clone()?);
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        cmd.process_group(0);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000);
-    }
-    let mut child = cmd.spawn()?;
-    let deadline = Instant::now() + timeout;
-    let status = loop {
-        if let Some(status) = child.try_wait()? {
-            break status;
-        }
-        if Instant::now() >= deadline {
-            #[cfg(unix)]
-            {
-                // SAFETY: this unreaped child heads the private group created above.
-                unsafe {
-                    libc::kill(-(child.id() as i32), libc::SIGKILL);
-                }
-            }
-            #[cfg(windows)]
-            {
-                use std::os::windows::process::CommandExt;
-                if let Some(root) = env::var_os("SystemRoot") {
-                    let _ = Command::new(PathBuf::from(root).join("System32/taskkill.exe"))
-                        .args(["/PID", &child.id().to_string(), "/T", "/F"])
-                        .creation_flags(0x08000000)
-                        .status();
-                }
-            }
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "烧录工具超时，已停止。请重新连接桥接板并重新安装固件",
-            ));
-        }
-        thread::sleep(Duration::from_millis(50));
-    };
-    log.rewind()?;
-    let mut output = Vec::new();
-    log.take(1024 * 1024).read_to_end(&mut output)?;
-    let output = String::from_utf8_lossy(&output);
-    if !status.success() {
-        return Err(io::Error::other(
-            output
-                .lines()
-                .last()
-                .unwrap_or("烧录工具失败，请检查连接")
-                .to_owned(),
-        ));
-    }
-    Ok(output.into_owned())
 }
 
 fn verify(target: &Firmware) -> io::Result<()> {
@@ -234,11 +176,12 @@ impl Job {
         let descriptor = target.clone();
         Self::Writing(target, thread::spawn(move || bundle.write(&descriptor)))
     }
+
     pub fn poll(self) -> io::Result<Self> {
         match self {
             Self::Writing(target, job) if job.is_finished() => {
                 job.join()
-                    .map_err(|_| io::Error::other("烧录工具异常退出"))??;
+                    .map_err(|_| io::Error::other("烧录线程异常退出"))??;
                 Ok(Self::Rebooting(
                     target,
                     Instant::now() + Duration::from_secs(20),
@@ -250,6 +193,7 @@ impl Job {
             job => Ok(job),
         }
     }
+
     pub fn finish(self) {
         if let Self::Writing(_, job) = self {
             let _ = job.join();
@@ -264,9 +208,8 @@ mod tests {
     #[test]
     fn never_start_a_flash_on_an_application_identity() {
         let bundle = Bundle {
-            dir: PathBuf::new(),
-            tool: PathBuf::new(),
             revision: 8,
+            segments: &[],
         };
         for (id, supported) in [
             ("2886:0056:ABCD", false),
@@ -284,47 +227,38 @@ mod tests {
     }
 
     #[test]
-    fn only_usb_serial_jtag_needs_a_dtr_aware_reset() {
-        for (id, jtag) in [("303a:1001:AB:CD", true), ("2886:8056:12345678", false)] {
-            let mut cfg = Vec::new();
-            write_config(&mut cfg, id).unwrap();
-            let config = String::from_utf8(cfg).unwrap();
-            assert!(config.contains("connect_attempts = 0\n"));
-            assert_eq!(config.contains("custom_hard_reset_sequence"), jtag);
-            if jtag {
-                if cfg!(windows) {
-                    assert!(config.ends_with("D0|R1|D0|W0.15|R0|D0|W0.2\n"));
-                } else {
-                    assert!(config.ends_with("D0|R1|W0.15|R0|W0.2\n"));
-                }
-            }
-        }
+    fn parses_usb_serial_jtag_identity() {
+        let info = usb_port_info("303a:1001:D4:8A:FC:23:77:01").unwrap();
+        assert_eq!(info.vid, 0x303a);
+        assert_eq!(info.pid, 0x1001);
+        assert_eq!(info.serial_number.as_deref(), Some("D4:8A:FC:23:77:01"));
+        assert!(usb_port_info("invalid").is_none());
     }
 
-    #[cfg(unix)]
     #[test]
-    fn tool_timeout_reaps_stalled_child() {
-        let mut cmd = Command::new("sleep");
-        cmd.arg("10");
-        let start = Instant::now();
-        assert_eq!(
-            run_tool(cmd, Duration::from_millis(100))
-                .unwrap_err()
-                .kind(),
-            io::ErrorKind::TimedOut
-        );
-        assert!(start.elapsed() < Duration::from_secs(3));
+    fn pads_unaligned_segments_to_four_bytes() {
+        static RAW: &[(u32, &[u8])] = &[(0x0000, &[1, 2, 3, 4]), (0x8000, &[5, 6])];
+        let segments = padded_segments(RAW);
+        assert_eq!(segments[0].data.as_ref(), &[1, 2, 3, 4]);
+        assert_eq!(segments[1].data.as_ref(), &[5, 6, 0xFF, 0xFF]);
     }
 
-    #[cfg(unix)]
+    #[cfg(rhid_embedded_firmware)]
     #[test]
-    fn reads_tool_diagnostics() {
-        let mut cmd = Command::new("printf");
-        cmd.arg("Chip is ESP32-S3 (revision v0.1)");
+    fn embedded_bundle_contains_valid_esp32s3_segments() {
+        let bundle = Bundle::locate().expect("embedded firmware bundle");
+        assert!(bundle.revision >= 8);
         assert!(
-            run_tool(cmd, Duration::from_secs(3))
-                .unwrap()
-                .starts_with("Chip is ESP32-S3 (")
+            bundle
+                .segments
+                .iter()
+                .any(|(addr, data)| *addr == 0x0000 && !data.is_empty())
+        );
+        assert!(
+            bundle
+                .segments
+                .iter()
+                .any(|(addr, data)| *addr == 0x10000 && !data.is_empty())
         );
     }
 }

@@ -5,7 +5,8 @@ CARGO_TARGET_DIR ?= target
 export CARGO_TARGET_DIR
 
 .PHONY: app desktop firmware run test lint test-serial test-wayland test-hyprland test-x11
-app: desktop firmware
+app: firmware
+	RHID_REQUIRE_EMBEDDED_FIRMWARE=1 $(CARGO) build --locked --release -p rhid
 	$(PYTHON) tools/release/desktop.py
 
 desktop:

@@ -115,6 +115,8 @@ pub struct Snapshot {
     pub ports: Vec<String>,
     pub preferences: Preferences,
     pub board: Option<Board>,
+    #[serde(default)]
+    pub permission_denied: Option<String>,
     pub error: String,
     pub settings_error: String,
     pub settings_revision: u32,

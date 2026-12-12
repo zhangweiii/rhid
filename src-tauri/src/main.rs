@@ -2,6 +2,7 @@
 
 mod bridge;
 mod hotkeys;
+mod install;
 mod release;
 mod tray;
 
@@ -40,11 +41,39 @@ fn quit(app: AppHandle) {
     app.exit(0);
 }
 
+fn usage() -> &'static str {
+    concat!(
+        "用法：rhid [选项]\n\n",
+        "常用选项：\n",
+        "  --install           将 RHID 安装到当前用户的启动器与 ~/.local/bin（Linux）\n",
+        "  --uninstall         卸载已安装的 RHID（保留配置文件）\n",
+        "  --choose            触发设备切换选择（需应用已运行）\n",
+        "  --control <1..4>    控制指定编号的设备（需应用已运行）\n",
+        "  --stop              停止当前控制\n",
+        "  --port <串口路径>   显式指定串口（调试模式）\n",
+        "  -V, --version       显示版本号\n",
+        "  -h, --help          显示帮助信息",
+    )
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args_os()
         .skip(1)
         .map(|s| s.to_string_lossy().into_owned())
         .collect();
+    match args.as_slice() {
+        [flag] if flag == "--install" => return Ok(install::install()?),
+        [flag] if flag == "--uninstall" => return Ok(install::uninstall()?),
+        [flag] if matches!(flag.as_str(), "--version" | "-V") => {
+            println!("RHID {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        [flag] if matches!(flag.as_str(), "--help" | "-h") => {
+            println!("{}", usage());
+            return Ok(());
+        }
+        _ => {}
+    }
     let worker = args.first().is_some_and(|s| s == "--bridge");
     let port = match &args[usize::from(worker)..] {
         [] => None,
@@ -60,12 +89,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         _ if !worker
             && !matches!(
                 args.first().map(String::as_str),
-                Some("--port" | "--control" | "--stop" | "--choose")
+                Some(
+                    "--port"
+                        | "--control"
+                        | "--stop"
+                        | "--choose"
+                        | "--install"
+                        | "--uninstall"
+                        | "--version"
+                        | "-V"
+                        | "--help"
+                        | "-h"
+                )
             ) =>
         {
             None
         }
-        _ => return Err("用法：rhid [--port 端口 | --choose | --control 1..4 | --stop]".into()),
+        _ => return Err(usage().into()),
     };
     if worker {
         let settings = std::env::var_os("RHID_SETTINGS_FILE").map(PathBuf::from);
@@ -119,6 +159,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             hotkeys::prefix_warning,
             hotkeys::protect_editor,
             hotkeys::release_editor,
+            install::desktop_status,
+            install::install_desktop,
+            install::uninstall_desktop,
+            install::grant_usb_permission,
             quit,
             release::check_update,
             release::open_release

@@ -1,6 +1,6 @@
 import { settings, labelFor, chordOf, recordingState } from './shortcuts.js'
 import { byId, notify, send, subscribe } from './bridge.js'
-import { configure, confirmAction, scheduleCheck } from './settings.js'
+import { configure, confirmAction, refreshDesktopStatus, requestUsbPermission, scheduleCheck } from './settings.js'
 
 const ports = byId('ports')
 const devices = byId('devices')
@@ -97,7 +97,8 @@ function render(state) {
   }
   current = state
   const retry = byId('reconnect')
-  retry.hidden = !state.offline && !state.board?.dormant
+  const denied = state.permission_denied
+  retry.hidden = !state.offline && !state.board?.dormant && !denied
   retry.disabled = state.installing
   retry.textContent = state.offline ? '重新连接' : '重新检测'
   const { board, firmware, installing, preferences, install_note } = state
@@ -106,8 +107,10 @@ function render(state) {
   const busy = installing || state.pending || state.choosing || !!board?.target
   byId('exitKey').textContent = labelFor(shortcuts.exit)
   byId('settings').disabled = busy || state.offline
-  byId('connection').textContent = installing ? '安装中' : board?.dormant ? '固件未识别' : ready ? 'USB 已连接' : board ? '正在连接' : 'USB 未连接'
-  byId('connection').classList.toggle('online', !!ready)
+  const conn = byId('connection')
+  conn.textContent = installing ? '安装中' : denied ? '需要 USB 权限' : board?.dormant ? '固件未识别' : ready ? 'USB 已连接' : board ? '正在连接' : 'USB 未连接'
+  conn.classList.toggle('online', !!ready)
+  conn.classList.toggle('warning', !!denied && !installing)
   byId('firmware').textContent = board ? [board.path, board.revision && '固件 v' + board.revision].filter(Boolean).join('  ·  ') : ''
   byId('progress').hidden = !install_note
   byId('progress').textContent = install_note
@@ -131,6 +134,7 @@ function render(state) {
   renderDevices(ready && !installing ? board : null)
   byId('empty').hidden = devices.childElementCount > 0
   const [title, hint] = installing ? ['正在安装固件', '写入后将自动核对板上的版本。']
+    : denied ? ['需要 USB 桥接板访问权限', '已检测到桥接板（' + denied + '），但 Linux 默认限制普通用户访问 USB 串口。完成一次性授权后，插拔与重启均永久生效。']
     : ready ? ['等待蓝牙设备', '在目标设备的蓝牙设置里连接 XIAO RHID。']
     : board?.dormant ? ['未识别到 RHID 固件', '检测已停止，请按上方提示检查桥接板。']
     : board ? ['等待固件响应', '请确认桥接板已烧录 RHID 固件。']
@@ -139,7 +143,57 @@ function render(state) {
     : ['连接 USB 桥接板', '用数据线连接 XIAO ESP32S3。']
   byId('title').textContent = title
   byId('hint').textContent = hint
+  const permissionBox = byId('permissionBox')
+  permissionBox.hidden = !denied || installing
+  if (!denied) {
+    byId('grantStatus').hidden = true
+    byId('manualUsb').hidden = true
+  }
   scheduleCheck(preferences.check_updates && !busy)
+}
+
+byId('grantUsb').onclick = async () => {
+  const button = byId('grantUsb')
+  const status = byId('grantStatus')
+  button.disabled = true
+  button.textContent = '正在等待系统认证…'
+  status.hidden = true
+  try {
+    const result = await requestUsbPermission()
+    if (!result) return
+    status.textContent = result.message
+    status.hidden = false
+    if (result.needs_manual) {
+      await refreshDesktopStatus()
+      byId('manualUsb').hidden = false
+    }
+  } catch (error) {
+    status.textContent = '授权失败：' + String(error)
+    status.hidden = false
+    byId('manualUsb').hidden = false
+  } finally {
+    button.disabled = false
+    button.textContent = '授权访问 USB 桥接板'
+  }
+}
+byId('toggleManualUsb').onclick = async () => {
+  const box = byId('manualUsb')
+  if (box.hidden) await refreshDesktopStatus()
+  box.hidden = !box.hidden
+}
+byId('copyUsbCmd').onclick = async () => {
+  const button = byId('copyUsbCmd')
+  const text = byId('manualUsbCmd').textContent
+  if (!text) return
+  try {
+    await navigator.clipboard.writeText(text)
+    button.textContent = '已复制'
+    setTimeout(() => { button.textContent = '复制命令' }, 1800)
+  } catch {
+    const status = byId('grantStatus')
+    status.textContent = '无法自动复制，请手动选中上方命令复制。'
+    status.hidden = false
+  }
 }
 
 byId('reconnect').onclick = async () => {

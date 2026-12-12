@@ -293,10 +293,11 @@ impl Worker {
         }
         match action {
             Action::Rescan => {
-                if self.dormant.take().is_some() {
-                    self.state.install_note.clear();
-                    self.scan_at = Instant::now();
-                }
+                self.dormant = None;
+                self.state.permission_denied = None;
+                self.state.error.clear();
+                self.state.install_note.clear();
+                self.scan_at = Instant::now();
             }
             Action::Record => {
                 self.state.recording = if self.session.as_ref().is_some_and(Session::controlling) {
@@ -498,14 +499,31 @@ impl Worker {
         }
         if self.session.is_none() {
             if let Some(port) = selected.filter(|p| p.needs_bootloader) {
+                self.state.permission_denied = None;
                 self.dormant = Some((port.clone(), rhid_core::Board {
                     path: port.path.clone(),
                     dormant: true,
                     notice: "检测到 Seeed 应用串口。请按住 BOOT，短按 RESET 后松开 BOOT，再选新出现的 ESP32-S3 串口。".into(),
                     ..Default::default()
                 }));
+            } else if let Some(port) = selected {
+                match Session::open(port) {
+                    Ok(session) => {
+                        self.session = Some(session);
+                        self.state.permission_denied = None;
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+                        self.state.permission_denied = Some(port.path.clone());
+                        self.state.error.clear();
+                        return Ok(());
+                    }
+                    Err(e) => {
+                        self.state.permission_denied = None;
+                        return Err(e);
+                    }
+                }
             } else {
-                self.session = selected.map(Session::open).transpose()?;
+                self.state.permission_denied = None;
             }
             self.state.error.clear();
         }

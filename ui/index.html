@@ -29,6 +29,17 @@
       <img src="mark.svg" width="64" height="64" alt="">
       <h2 id="title">正在连接桥接板</h2>
       <p id="hint"></p>
+      <div id="permissionBox" hidden>
+        <div class="actions">
+          <button id="grantUsb" class="primary" type="button">授权访问 USB 桥接板</button>
+          <button id="toggleManualUsb" type="button">终端命令</button>
+        </div>
+        <p id="grantStatus" role="status" hidden></p>
+        <div id="manualUsb" class="commandBox" hidden>
+          <pre><code id="manualUsbCmd"></code></pre>
+          <button id="copyUsbCmd" type="button">复制命令</button>
+        </div>
+      </div>
     </div>
   </main>
   <footer>
@@ -92,6 +103,24 @@
       <div class="heading"><strong id="version">RHID</strong><button id="check">检查更新</button></div>
       <label>每天向 GitHub 检查一次正式版 <input id="autoCheck" type="checkbox"></label>
       <p id="releaseNote" role="status"></p>
+      <div id="linuxSection" hidden>
+        <hr>
+        <div class="heading settingRow">
+          <div class="settingInfo">
+            <strong>桌面启动器</strong>
+            <p id="desktopNote"></p>
+          </div>
+          <button id="toggleDesktop" type="button"></button>
+        </div>
+        <div class="heading settingRow">
+          <div class="settingInfo">
+            <strong>USB 桥接板权限</strong>
+            <p id="usbRuleNote"></p>
+          </div>
+          <button id="setupUsbRule" type="button"></button>
+        </div>
+        <p id="linuxActionNote" role="status" hidden></p>
+      </div>
     </section>
     <p id="settingsError" role="alert"></p>
     <form method="dialog"><button id="quit" type="button">退出 RHID</button><button value="cancel">取消</button><button class="primary" value="ok">保存</button></form>

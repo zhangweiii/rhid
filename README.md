@@ -6,15 +6,23 @@
 
 ## 启动
 
-**[0.5.0 Beta 1](https://github.com/zhangweiii/rhid/releases/tag/v0.5.0-beta.1) 提供 Linux 和 macOS 下载，需要同包的 v8 固件。** 桌面端和固件使用 RHID3 协议。若板子仍在运行较早的固件，先完全退出旧版 RHID，再用新版的安装入口更新桥接板。新版不会自动烧录。未识别到 RHID3 协议时，应用会在约两秒后释放串口并显示「重新检测」。升级前请保留原有桌面包和固件包。
+**[0.5.0 Beta 2](https://github.com/zhangweiii/rhid/releases/tag/v0.5.0-beta.2) 提供 Linux、macOS 和 Windows 下载，需要同版本的 v8 固件。** 桌面端已内置 v8 固件与纯 Rust 烧录能力（单二进制，无需额外携带固件目录或 `esptool`）。若板子仍在运行较早的固件，先完全退出旧版 RHID，再用新版的安装入口更新桥接板。新版不会自动烧录。未识别到 RHID3 协议时，应用会在约两秒后释放串口并显示「重新检测」。升级前请保留原有桌面包和固件包。
 
-解压适合本机的完整桌面包，保留其中的固件、烧录工具和动态库。已发布版本见 [GitHub Releases](https://github.com/zhangweiii/rhid/releases)。
+### 安装
 
-| 系统 | 应用入口 | 运行条件 |
+**Linux（x64 / ARM64，同时支持 Wayland 与 X11）** 一行命令安装到应用启动器和 `~/.local/bin/rhid`：
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/zhangweiii/rhid/v0.5.0-beta.2/install.sh | sh
+```
+
+安装完成后，直接在应用启动器中搜索 **RHID** 打开，或在终端运行 `rhid`；升级只需重新执行上述命令，卸载运行 `rhid --uninstall`。也可以从 [GitHub Releases](https://github.com/zhangweiii/rhid/releases) 手动下载对应架构的 `.tar.gz`，解压出单个 `rhid` 文件直接运行 `./rhid`，或运行 `./rhid --install` 完成桌面集成。
+
+| 系统 | 安装与运行 | 运行条件 |
 | --- | --- | --- |
-| Linux x64、ARM64 | `./rhid` | Wayland 或 X11、GTK 3、WebKitGTK 4.1、AppIndicator、可读写的 USB 串口 |
-| Windows x64（本次 Beta 需自行构建） | `RHID.exe` | WebView2 Runtime |
-| macOS ARM64、x64 | `RHID.app` | macOS 13 或更新版本，构建使用本地签名，未经公证 |
+| Linux x64、ARM64 | 一键安装脚本，或直接运行单文件 `./rhid` | Wayland 或 X11、GTK 3、WebKitGTK 4.1、AppIndicator、可读写的 USB 串口 |
+| Windows x64（本次 Beta 需自行构建） | 直接运行单文件 `RHID.exe` | WebView2 Runtime |
+| macOS ARM64、x64 | 将 `RHID.app` 拖入「应用程序」 | macOS 13 或更新版本，构建使用本地签名，未经公证 |
 
 **macOS 首次打开**时，如果系统提示无法验证开发者，请先确认下载来源并核对发行包的 SHA-256。确认可信后，尝试打开一次，再到「系统设置 → 隐私与安全性」找到 RHID，选择「仍要打开」。若提示文件已损坏或存在恶意软件，请停止运行并重新核实来源。参见 [Apple 的应用安全说明](https://support.apple.com/zh-cn/102445)。
 
@@ -25,7 +33,7 @@
 
 **如果面板提示「检测到 Seeed 应用串口」**，按住 BOOT，短按 RESET，再松开 BOOT。等待系统重新识别设备，必要时在右上角选择新出现的串口。核对板型和端口后再确认写入。参见 [Seeed 下载模式说明](https://wiki.seeedstudio.com/xiao_esp32s3_getting_started/)。
 
-面板未提供烧录入口时，请检查是否解压了完整包、是否选对串口，以及系统能否提供唯一的 USB 序列号。独立固件包 `RHID-XIAO-ESP32S3.zip` 内有手动烧录说明。可用 `SHA256SUMS.txt` 核对下载文件。
+面板未提供烧录入口时，请检查是否选对串口，以及系统能否提供唯一的 USB 序列号（从源码直接 `cargo run` 且本地未构建 `dist/RHID-XIAO-ESP32S3.zip` 时不包含内置固件）。独立固件包 `RHID-XIAO-ESP32S3.zip` 内有手动烧录说明。可用 `SHA256SUMS.txt` 核对下载文件。
 
 ## 日常使用
 
@@ -62,15 +70,15 @@
 - 本机系统提前拦截了某个组合时，选用另一组本机按键。例如在「本机按下」选 F9，「发送到设备」选 Alt + Tab。按 F9 就会向目标设备发送 Alt + Tab。iPhone 或 Mac 上的 Command 对应 Super。
 - 取消勾选规则会阻止该组合发往目标设备，删除规则则恢复默认处理。屏蔽不会替本机重新执行快捷键。
 
-应用已经运行时，可从解压目录执行以下命令。若尚未运行，控制命令只打开面板，避免未确认设备身份就开始转发。
+应用已经运行时，可直接执行以下命令（未安装到 `PATH` 时使用 `./rhid`）。若尚未运行，控制命令只打开面板，避免未确认设备身份就开始转发。
 
 ```sh
-./rhid --choose
-./rhid --control 1
-./rhid --stop
+rhid --choose
+rhid --control 1
+rhid --stop
 ```
 
-若桌面没有把焦点交给控制窗口，RHID 会取消本次请求。Wayland 下控制鼠标时必须获得指针锁定，撤销锁定会立即结束控制。只支持键盘的目标也可以通过点击鼠标退出。请让指针与 RHID 位于同一显示器，在当前工作区重新开始。若出现串口权限错误，请先确认当前账户对所选串口有读写权限。程序不会自动修改权限、系统服务或窗口管理器配置。
+若桌面没有把焦点交给控制窗口，RHID 会取消本次请求。Wayland 下控制鼠标时必须获得指针锁定，撤销锁定会立即结束控制。只支持键盘的目标也可以通过点击鼠标退出。请让指针与 RHID 位于同一显示器，在当前工作区重新开始。程序不会未经确认修改系统配置；Linux 若提示缺少 USB 串口权限，可在面板内点击「授权访问 USB 桥接板」，通过系统管理员认证一次性写入仅针对 XIAO ESP32S3 的 udev 规则（插拔与重启后永久生效），也可在「设置 → 应用」中管理应用启动器与 USB 权限。
 
 ## 开发
 
@@ -82,4 +90,4 @@ cargo test --workspace --locked
 make app
 ```
 
-前两条命令只需要桌面开发环境。`make app` 还会构建固件、校验 esptool 并生成可离线使用的桌面包。
+前两条命令只需要桌面开发环境。`make app` 还会构建固件、将固件内嵌进单二进制并生成可离线使用的桌面包。

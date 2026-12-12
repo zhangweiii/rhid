@@ -15,6 +15,7 @@ header strong { font-size: 21px; letter-spacing: .04em }
 #connection { margin-left: auto; font-size: 13px; white-space: nowrap }
 #connection::before { content: ''; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #a4afac; margin-right: 8px }
 #connection.online::before { background: #23ad78; box-shadow: 0 0 0 3px #e6f7f0 }
+#connection.warning::before { background: #d9822b; box-shadow: 0 0 0 3px #fff1e0 }
 main { width: min(90%, 840px); margin: 0 auto; flex: 1; padding: 30px 0 64px }
 .heading, footer { justify-content: space-between }
 .heading { margin-bottom: 18px }
@@ -70,6 +71,8 @@ hr { border: none; border-top: 1px solid var(--edge); margin: 22px 0 }
   .offline .slot, kbd { background: #2c3836; color: var(--muted) }
   .primary, .primary:hover { color: #11302a; background: var(--accent) }
   #connection.online::before { box-shadow: 0 0 0 3px #23433c }
+  #connection.warning::before { box-shadow: 0 0 0 3px #4a351e }
+  .commandBox { background: #1a2725 }
   .unpair { color: #ff9388 }
 }
 #preferences { width: 512px; max-width: 94vw; padding: 20px 24px }
@@ -90,3 +93,13 @@ button[aria-pressed=true] { color: var(--accent); border-color: var(--accent); b
 .route button, .presets button { font-size: 12px; padding: 6px 5px }
 .headings { color: var(--muted); font-size: 12px }
 #addRule { width: 100%; border-style: dashed; color: var(--accent) }
+#permissionBox { margin-top: 18px; display: flex; flex-direction: column; align-items: center; gap: 10px }
+#permissionBox .actions { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center }
+#grantStatus { color: var(--accent); max-width: 480px }
+.commandBox { margin-top: 4px; width: min(100%, 540px); text-align: left; background: white; border: 1px solid var(--edge); border-radius: 10px; padding: 12px; display: flex; flex-direction: column; align-items: flex-end; gap: 8px }
+.commandBox pre { margin: 0; width: 100%; overflow-x: auto; font: 12px/1.5 monospace; white-space: pre-wrap; word-break: break-all; color: inherit }
+.settingRow { margin-bottom: 14px; align-items: center }
+.settingInfo { flex: 1; min-width: 0 }
+.settingInfo strong { display: block; font-size: 14px }
+.settingInfo p { margin: 2px 0 0 }
+#linuxActionNote { color: var(--accent) }
