@@ -11,6 +11,8 @@ unset DISPLAY WAYLAND_DISPLAY SWAYSOCK DBUS_SESSION_BUS_ADDRESS HYPRLAND_INSTANC
 export WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman
 export XDG_SESSION_TYPE=wayland GDK_BACKEND=wayland SDL_VIDEO_DRIVER=wayland
 export NO_AT_BRIDGE=1 WEBKIT_DISABLE_DMABUF_RENDERER=1
+# The headless compositor has no GPU. Keep WebKit and Mesa on the CPU as well.
+export WEBKIT_DISABLE_COMPOSITING_MODE=1 LIBGL_ALWAYS_SOFTWARE=1
 
 cleanup() {
     if [[ -n ${pid:-} ]]; then

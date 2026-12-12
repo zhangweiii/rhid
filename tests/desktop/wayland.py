@@ -68,7 +68,9 @@ def check(board, app, pointer):
         board.until(lambda: "R" in board.commands)
         print("PASS:", reason, flush=True)
 
-    board.until(lambda: "N0000002A" in board.commands)
+    # The first WebKit launch in an empty home can take longer than a control operation.
+    board.until(lambda: "N0000002A" in board.commands or app.poll() is not None, timeout=20)
+    assert app.poll() is None, f"RHID exited during startup ({app.returncode})"
     # Start well outside a small centered window. The capture surface must cover it.
     pointer.stdin.write(b"a")
     pump(1.5)

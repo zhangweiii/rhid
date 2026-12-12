@@ -56,11 +56,6 @@ jobs:
         run: make lint
       - run: cargo test --release --locked --workspace
       - run: cargo build --locked --release -p rhid
-      - if: runner.os == 'Linux'
-        run: |
-          python tests/desktop/serial.py target/release/rhid
-          bash tests/desktop/wayland.sh target/release/rhid
-          RHID_TEST_X11=1 bash tests/desktop/wayland.sh target/release/rhid
       - run: python tools/release/desktop.py --target ${{ matrix.target }}
       - id: package
         shell: bash
@@ -72,6 +67,15 @@ jobs:
           name: release-${{ matrix.target }}
           path: dist/${{ steps.package.outputs.version }}/RHID-${{ matrix.target }}.*
           if-no-files-found: error
+      - name: Test the extracted Linux package
+        if: runner.os == 'Linux'
+        run: |
+          name=RHID-${{ matrix.target }}
+          tar -xzf "dist/${{ steps.package.outputs.version }}/$name.tar.gz" -C "$RUNNER_TEMP"
+          binary="$RUNNER_TEMP/$name/rhid"
+          python tests/desktop/serial.py "$binary"
+          bash tests/desktop/wayland.sh "$binary"
+          RHID_TEST_X11=1 bash tests/desktop/wayland.sh "$binary"
 
   release:
     if: startsWith(github.ref, 'refs/tags/v') && !github.event.deleted
